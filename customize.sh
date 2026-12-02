@@ -33,7 +33,7 @@ cleanup_orphan_dir() {
   rm -rf "/data/adb/$_data_dir"
 }
 
-ui_print "- Installing UniMount v2.5.1 (Knox 0x0 Safe)"
+ui_print "- Installing UniMount v2.6.0 (Knox 0x0 Safe)"
 
 # Abort if another active metamodule owns /data/adb/metamodule
 if [ -L /data/adb/metamodule ] || [ -e /data/adb/metamodule ]; then
@@ -71,6 +71,7 @@ done
 mkdir -p "$CONF_DIR" "$CONF_DIR/mirror"
 [ -f "$CONF_FILE" ] || : > "$CONF_FILE"
 
+ensure_config_key MOUNT_BACKEND auto
 ensure_config_key MOUNT_MODE auto
 ensure_config_key SELINUX_MIRROR 1
 ensure_config_key DIR_MIRROR_INJECT 1

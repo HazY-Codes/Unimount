@@ -31,13 +31,22 @@ if [ -d "$LOCK_DIR" ]; then
       rm -rf "$LOCK_DIR" 2>/dev/null
       ;;
     *)
-      kill -0 "$_lock_pid" 2>/dev/null || rm -rf "$LOCK_DIR" 2>/dev/null
+      if kill -0 "$_lock_pid" 2>/dev/null; then
+        _lock_cmd=$(tr '\0' ' ' < "/proc/$_lock_pid/cmdline" 2>/dev/null || echo "")
+        case "$_lock_cmd" in
+          *metamount.sh*|*unimount*) ;;
+          *) rm -rf "$LOCK_DIR" 2>/dev/null ;;
+        esac
+      else
+        rm -rf "$LOCK_DIR" 2>/dev/null
+      fi
       ;;
   esac
 fi
 
 if [ ! -f "$CONF_DIR/config.conf" ]; then
   cat << 'EOF' > "$CONF_DIR/config.conf"
+MOUNT_BACKEND=auto
 MOUNT_MODE=auto
 SELINUX_MIRROR=1
 DIR_MIRROR_INJECT=1

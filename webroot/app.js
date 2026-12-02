@@ -2,12 +2,14 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.5.1";
-  const APP_VERSION_CODE = "251";
+  const APP_VERSION = "v2.6.0";
+  const APP_VERSION_CODE = "260";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];
+  const MOUNT_BACKENDS = ["auto", "mirror_bind", "tmpfs_bind", "overlayfs", "file_bind_only"];
   const CONFIG_SWITCH_IDS = [
+    "cfg-mount-backend",
     "cfg-manual-mode",
     "cfg-selinux-mirror",
     "cfg-dir-mirror",
@@ -26,12 +28,20 @@
     if (el) el.textContent = val;
   };
 
-  // Dual-mode KernelSU root shell bridge (3-arg callback, 2-arg callback, or sync string return)
+  function getRootBridge() {
+    if (typeof window.ksu !== "undefined" && typeof window.ksu.exec === "function") return window.ksu;
+    if (typeof window.apatch !== "undefined" && typeof window.apatch.exec === "function") return window.apatch;
+    if (typeof window.$unimount !== "undefined" && typeof window.$unimount.exec === "function") return window.$unimount;
+    return null;
+  }
+
+  // Universal root shell bridge (KernelSU / KernelSU-Next / APatch / MMRL: 3-arg callback, 2-arg callback, or sync return)
   function ksuExec(command, timeoutMs) {
     const limit = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 8000;
     return new Promise((resolve) => {
-      if (typeof window.ksu === "undefined" || typeof window.ksu.exec !== "function") {
-        resolve({ errno: 127, stdout: "", stderr: "window.ksu bridge not detected" });
+      const bridge = getRootBridge();
+      if (!bridge) {
+        resolve({ errno: 127, stdout: "", stderr: "root WebUI bridge not detected" });
         return;
       }
 
@@ -53,14 +63,14 @@
       };
 
       window[cbName] = finish;
-      timerId = setTimeout(() => finish(124, "", "ksu.exec timed out"), limit);
+      timerId = setTimeout(() => finish(124, "", "root bridge exec timed out"), limit);
 
       try {
-        const ret = window.ksu.exec(command, "{}", cbName);
+        const ret = bridge.exec(command, "{}", cbName);
         if (typeof ret === "string") finish(0, ret, "");
       } catch (_err) {
         try {
-          const ret2 = window.ksu.exec(command, cbName);
+          const ret2 = bridge.exec(command, cbName);
           if (typeof ret2 === "string") finish(0, ret2, "");
         } catch (err2) {
           finish(1, "", String(err2));
@@ -70,9 +80,10 @@
   }
 
   function showToast(msg) {
-    if (typeof window.ksu !== "undefined" && typeof window.ksu.toast === "function") {
+    const bridge = getRootBridge();
+    if (bridge && typeof bridge.toast === "function") {
       try {
-        window.ksu.toast(msg);
+        bridge.toast(msg);
         return;
       } catch (_e) {}
     }
@@ -163,6 +174,10 @@
 
   function isSafeOrphanDirName(name) {
     return isSafeModuleId(name) && !Object.prototype.hasOwnProperty.call(CORE_ADB_DIRS, name);
+  }
+
+  function shellQuote(value) {
+    return "'" + String(value).replace(/'/g, "'\\''") + "'";
   }
 
   function parseJsonObject(rawText) {
@@ -280,8 +295,12 @@
     search: "",
     mountSearch: "",
     logView: "mountlog",
+    reconcileNeeded: false,
+    rootEnv: "",
+    effectiveBackend: "mirror_bind",
     modules: [],
     activeMounts: [],
+    conflicts: [],
     ledgerSource: "none",
     adbDirs: [],
     bundledCatalog: {},
@@ -290,6 +309,7 @@
     guardBypassed: false,
     bootFailCount: 0,
     config: {
+      MOUNT_BACKEND: "auto",
       MOUNT_MODE: "auto",
       SELINUX_MIRROR: "1",
       DIR_MIRROR_INJECT: "1",
@@ -315,11 +335,32 @@ fi
 
 mkdir -p /data/adb/unimount
 [ -f /data/adb/unimount/modules.txt ] || touch /data/adb/unimount/modules.txt
-[ -f /data/adb/unimount/config.conf ] || printf "MOUNT_MODE=auto\\nSELINUX_MIRROR=1\\nDIR_MIRROR_INJECT=1\\nSKIP_ZYGISK_ONLY=1\\nLOG_VERBOSE=1\\nBOOTLOOP_GUARD=1\\nPROTECT_CRITICAL_PATHS=1\\n" > /data/adb/unimount/config.conf
+[ -f /data/adb/unimount/config.conf ] || printf "MOUNT_BACKEND=auto\\nMOUNT_MODE=auto\\nSELINUX_MIRROR=1\\nDIR_MIRROR_INJECT=1\\nSKIP_ZYGISK_ONLY=1\\nLOG_VERBOSE=1\\nBOOTLOOP_GUARD=1\\nPROTECT_CRITICAL_PATHS=1\\n" > /data/adb/unimount/config.conf
 
 _boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "")
 _last_mount_boot=$(cat /data/adb/unimount/.last_mount_boot_id 2>/dev/null || echo "")
 _bypass_boot=$(cat /data/adb/unimount/.bypass_boot_id 2>/dev/null || echo "")
+_boot_done=$(getprop sys.boot_completed 2>/dev/null || echo "0")
+
+_prov="KernelSU"
+if [ -d /data/adb/uniroot ] || [ -e /dev/uniroot ] || command -v uniroot >/dev/null 2>&1; then
+  _prov="UniRoot"
+elif [ -d /data/adb/dfroot ] || [ -e /dev/dfroot ] || command -v dfroot >/dev/null 2>&1; then
+  _prov="DFRoot"
+elif [ -d /data/adb/ghostlock ] || [ -e /dev/ghostlock ] || command -v ghostlock >/dev/null 2>&1; then
+  _prov="GhostLock"
+elif [ -f /data/adb/ksud ] || [ -d /data/adb/ksu ]; then
+  _prov="KernelSU"
+elif [ -f /data/adb/apd ] || [ -d /data/adb/ap ]; then
+  _prov="APatch"
+elif [ -d /data/adb/magisk ]; then
+  _prov="Magisk"
+fi
+if [ "$_boot_done" = "1" ]; then
+  _root_env="$_prov (late-load)"
+else
+  _root_env="$_prov (early-boot)"
+fi
 
 _ledger_file=""
 _ledger_src="none"
@@ -333,10 +374,10 @@ fi
 
 if [ -n "$_ledger_file" ] && [ -s "$_ledger_file" ]; then
   _active_count=$(wc -l < "$_ledger_file" 2>/dev/null | tr -d ' ')
-  _mirror_count=$(awk -F'|' '$4 == "DIR_MIRROR" { c++ } END { print c + 0 }' "$_ledger_file" 2>/dev/null)
+  _mirror_count=$(awk -F'|' '$4 ~ /^(DIR_MIRROR|TMPFS_MIRROR|OVERLAYFS)$/ { c++ } END { print c + 0 }' "$_ledger_file" 2>/dev/null)
 elif [ -r /proc/self/mountinfo ]; then
-  _active_count=$(awk '$4 ~ /\\/adb\\/modules\\/|\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/self/mountinfo 2>/dev/null)
-  _mirror_count=$(awk '$4 ~ /\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/self/mountinfo 2>/dev/null)
+  _active_count=$(awk '$5 ~ /^\\/data\\/adb\\/modules\\// || $5 ~ /^\\/data\\/adb\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/self/mountinfo 2>/dev/null)
+  _mirror_count=$(awk '$5 ~ /^\\/data\\/adb\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/self/mountinfo 2>/dev/null)
 else
   _active_count=$(awk '/\\/data\\/adb\\/modules\\/|\\/data\\/adb\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/mounts 2>/dev/null)
   _mirror_count=$(awk '/\\/data\\/adb\\/unimount\\/mirror\\/merged/ { c++ } END { print c + 0 }' /proc/mounts 2>/dev/null)
@@ -368,16 +409,27 @@ echo "SECCOMP=$_seccomp"
 echo "KNOX=$(getprop ro.boot.warranty_bit 2>/dev/null || echo 0)"
 echo "DISK=$(df -h /data/adb 2>/dev/null | tail -n 1 | awk '{print $3 " / " $2 " (" $5 ")"}')"
 echo "METAMOD=$(readlink /data/adb/metamodule 2>/dev/null || echo 'None')"
-echo "KSUD=$(/data/adb/ksud --version 2>/dev/null || echo 'Present')"
+echo "KSUD=$(/data/adb/ksud --version 2>/dev/null || /data/adb/apd --version 2>/dev/null || echo 'Present')"
+echo "ROOTENV=$_root_env"
 echo "BINDCOUNT=\${_active_count:-0}"
 echo "MIRRORCOUNT=\${_mirror_count:-0}"
 echo "LEDGERSRC=$_ledger_src"
 echo "BOOTFAIL=$(cat /data/adb/unimount/.boot_fail_count 2>/dev/null || echo 0)"
 echo "GUARDBYPASSED=$_guard_bypassed"
 echo "SAFEMODE=$_safemode"
+echo "SOFTREBOOTNEEDED=$(cat /data/adb/unimount/.soft_reboot_needed 2>/dev/null || echo 0)"
 
 echo "===ACTIVE_MOUNTS==="
 [ -n "$_ledger_file" ] && [ -s "$_ledger_file" ] && { cat "$_ledger_file" 2>/dev/null; echo ""; }
+
+echo "===CONFLICTS==="
+if [ -r /dev/unimount_conflicts ] && [ -s /dev/unimount_conflicts ]; then
+  cat /dev/unimount_conflicts 2>/dev/null
+  echo ""
+elif [ -n "$_boot_id" ] && [ "$_boot_id" = "$_last_mount_boot" ] && [ -r /data/adb/unimount/conflicts.list ] && [ -s /data/adb/unimount/conflicts.list ]; then
+  cat /data/adb/unimount/conflicts.list 2>/dev/null
+  echo ""
+fi
 
 echo "===CONFIG==="
 [ -r /data/adb/unimount/config.conf ] && { cat /data/adb/unimount/config.conf 2>/dev/null; echo ""; }
@@ -405,7 +457,7 @@ for base in /data/adb/modules /data/adb/modules_update; do
     [ -f "$d/remove" ] && echo "__REMOVE=1"
     [ -f "$d/skip_mount" ] && echo "__SKIP_MOUNT=1"
     [ -f "$d/skip_unimount" ] && echo "__SKIP_UNIMOUNT=1"
-    if ([ -n "$_ledger_file" ] && [ -s "$_ledger_file" ] && awk -F'|' -v m="$mod_id" 'index("," $1 ",", "," m ",") > 0 { found=1; exit } END { exit !found }' "$_ledger_file" 2>/dev/null) || grep -Fq "/modules/$mod_id/" /proc/self/mountinfo 2>/dev/null || grep -Fq "$d/" /proc/mounts 2>/dev/null; then
+    if ([ -n "$_ledger_file" ] && [ -s "$_ledger_file" ] && awk -F'|' -v m="$mod_id" '{ n=split($1,a,","); for(i=1;i<=n;i++) if(a[i]==m) { found=1; exit } } END { exit !found }' "$_ledger_file" 2>/dev/null) || grep -Fq "/modules/$mod_id/" /proc/self/mountinfo 2>/dev/null || grep -Fq "$d/" /proc/mounts 2>/dev/null; then
       echo "__MOUNTED=1"
     fi
   done
@@ -425,6 +477,16 @@ for item in /data/adb/*; do
 done
 `;
 
+  function isMirrorMountType(t) {
+    return t === "DIR_MIRROR" || t === "TMPFS_MIRROR" || t === "OVERLAYFS";
+  }
+
+  function resolveEffectiveBackend(cfg) {
+    if (cfg.DIR_MIRROR_INJECT === "0" || cfg.MOUNT_BACKEND === "file_bind_only") return "file_bind_only";
+    if (!cfg.MOUNT_BACKEND || cfg.MOUNT_BACKEND === "auto") return "mirror_bind";
+    return cfg.MOUNT_BACKEND;
+  }
+
   function parseScanOutput(raw) {
     const sections = {};
     let current = "";
@@ -443,6 +505,7 @@ done
       if (idx > 0) sys[l.slice(0, idx)] = l.slice(idx + 1).trim();
     }
     state.ledgerSource = sys.LEDGERSRC || "none";
+    state.rootEnv = sys.ROOTENV || "";
 
     const activeMounts = [];
     const perModMounts = new Map();
@@ -454,19 +517,44 @@ done
       const modsRaw = parts[0] || "";
       const dst = parts[1] || "";
       const src = parts[2] || "";
-      const type = parts[3] || (src.includes("/unimount/mirror/") ? "DIR_MIRROR" : "FILE_BIND");
+      const type = parts[3] || (src.startsWith("overlay:") ? "OVERLAYFS" : (src.includes("/unimount/mirror/") ? "DIR_MIRROR" : "FILE_BIND"));
       const mods = modsRaw.split(",").map((x) => x.trim()).filter(Boolean);
       activeMounts.push({ modsRaw, mods, dst, src, type });
       for (const mId of mods) {
         const cur = perModMounts.get(mId) || { binds: 0, mirrors: 0 };
-        if (type === "DIR_MIRROR") cur.mirrors += 1;
+        if (isMirrorMountType(type)) cur.mirrors += 1;
         else cur.binds += 1;
         perModMounts.set(mId, cur);
       }
     }
     state.activeMounts = activeMounts;
 
+    const conflicts = [];
+    const perModConflicts = new Map();
+    for (const l of (sections.CONFLICTS || [])) {
+      const trimmed = l.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.split("|");
+      if (parts.length < 3) continue;
+      const path = parts[0] || "";
+      const winner = parts[1] || "";
+      const loser = parts[2] || "";
+      const type = parts[3] || "FILE_BIND";
+      if (!path || !winner || !loser) continue;
+      conflicts.push({ path, winner, loser, type });
+
+      const wEntry = perModConflicts.get(winner) || { won: [], lost: [] };
+      wEntry.won.push({ path, other: loser, type });
+      perModConflicts.set(winner, wEntry);
+
+      const lEntry = perModConflicts.get(loser) || { won: [], lost: [] };
+      lEntry.lost.push({ path, other: winner, type });
+      perModConflicts.set(loser, lEntry);
+    }
+    state.conflicts = conflicts;
+
     const cfg = {
+      MOUNT_BACKEND: "auto",
       MOUNT_MODE: "auto",
       SELINUX_MIRROR: "1",
       DIR_MIRROR_INJECT: "1",
@@ -479,7 +567,9 @@ done
       const idx = l.indexOf("=");
       if (idx > 0) cfg[l.slice(0, idx).trim()] = l.slice(idx + 1).trim();
     }
+    if (!MOUNT_BACKENDS.includes(cfg.MOUNT_BACKEND)) cfg.MOUNT_BACKEND = "auto";
     state.config = cfg;
+    state.effectiveBackend = resolveEffectiveBackend(cfg);
     state.bootFailCount = parseInt(sys.BOOTFAIL || "0", 10) || 0;
     state.guardBypassed = sys.GUARDBYPASSED === "1" || state.bootFailCount >= 2;
 
@@ -502,6 +592,7 @@ done
         if (isUpdate) hasUpdatePending = true;
 
         const mStats = perModMounts.get(modId) || { binds: 0, mirrors: 0 };
+        const cStats = perModConflicts.get(modId) || { won: [], lost: [] };
         curMod = modMap.get(modId) || {
           id: modId,
           name: modId,
@@ -518,6 +609,8 @@ done
           mounted: mStats.binds > 0 || mStats.mirrors > 0,
           mountBinds: mStats.binds,
           mountMirrors: mStats.mirrors,
+          conflictsWon: cStats.won,
+          conflictsLost: cStats.lost,
           whitelisted: whitelist.has(modId),
           sourceType: "module"
         };
@@ -570,6 +663,8 @@ done
           mounted: false,
           mountBinds: 0,
           mountMirrors: 0,
+          conflictsWon: [],
+          conflictsLost: [],
           whitelisted: whitelist.has(name),
           sourceType: "standalone",
           isOrphanCandidate: Boolean(meta.isOrphan)
@@ -589,6 +684,13 @@ done
     renderModules();
     renderActiveMounts();
     renderHygiene();
+  }
+
+  function updateReconcileBanner() {
+    const banner = $("reconcile-banner");
+    if (banner) {
+      banner.style.display = state.bridgeOnline && state.reconcileNeeded ? "flex" : "none";
+    }
   }
 
   function updateStatusUI(sys) {
@@ -625,6 +727,10 @@ done
     setText("hero-version", "Version: " + APP_VERSION + " (" + APP_VERSION_CODE + ")");
     setText("hero-pill-knox", "Knox " + knoxBit);
     setText("hero-pill-mode", state.config.MOUNT_MODE === "manual" ? "Manual" : "Auto");
+    const backendLabel = state.config.MOUNT_BACKEND === "auto"
+      ? "auto \u2192 " + state.effectiveBackend
+      : state.effectiveBackend;
+    setText("hero-pill-backend", backendLabel);
 
     const activeCount = sys.BINDCOUNT || String(state.activeMounts.length);
     const modCount = state.modules.filter((m) => m.sourceType === "module").length;
@@ -638,7 +744,8 @@ done
         ? (metamod.includes("unimount") ? "Installed | UniMount | " + APP_VERSION : metamod)
         : "--"
     );
-    setText("sys-bridge", state.bridgeOnline ? "Connected (UID 0) | " + (sys.KSUD || "ksud") : "Offline");
+    const envPart = state.rootEnv ? " | " + state.rootEnv : "";
+    setText("sys-bridge", state.bridgeOnline ? "Connected (UID 0)" + envPart + " | " + (sys.KSUD || "ksud") : "Offline");
     setText("sys-kernel", sys.KERNEL || "--");
     setText("sys-android", sys.ANDROID || "--");
     setText("sys-abi", sys.ABI || "--");
@@ -649,10 +756,11 @@ done
 
     const mirrorCount = parseInt(sys.MIRRORCOUNT || "0", 10) || 0;
     const bindCount = Math.max(0, (parseInt(activeCount, 10) || 0) - mirrorCount);
+    const conflictSuffix = state.conflicts.length > 0 ? ` \u00b7 ${state.conflicts.length} conflict(s)` : "";
     setText(
       "sys-ledger",
       state.bridgeOnline
-        ? `${mirrorCount} mirror(s), ${bindCount} bind(s) · ${state.ledgerSource}`
+        ? `${mirrorCount} mirror(s), ${bindCount} bind(s)${conflictSuffix} \u00b7 ${state.ledgerSource}`
         : "--"
     );
 
@@ -660,7 +768,7 @@ done
       ? "Disabled"
       : `Armed (${state.bootFailCount}/2 fails)`;
     if (sys.SAFEMODE === "1") guardLabel = "Safe Mode bypass active";
-    else if (state.guardBypassed) guardLabel = `Bypassed (${state.bootFailCount} fails) — reset required`;
+    else if (state.guardBypassed) guardLabel = `Bypassed (${state.bootFailCount} fails) \u2014 reset required`;
     setText("sys-guard", state.bridgeOnline ? guardLabel : "--");
     setText("sys-disk", sys.DISK || "--");
 
@@ -673,7 +781,14 @@ done
     if (syncBtn) syncBtn.style.display = showPending ? "inline-flex" : "none";
     if (pendingBanner) pendingBanner.style.display = showPending ? "flex" : "none";
 
-    ["btn-run-metamount", "btn-emergency-unmount", "btn-clear-log"].forEach((id) => {
+    const softRebootBanner = $("softreboot-banner");
+    if (softRebootBanner) {
+      softRebootBanner.style.display = state.bridgeOnline && sys.SOFTREBOOTNEEDED === "1" ? "flex" : "none";
+    }
+
+    updateReconcileBanner();
+
+    ["btn-run-metamount", "btn-reconcile-now", "btn-soft-reboot", "btn-banner-soft-reboot", "btn-emergency-unmount", "btn-clear-log"].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = !state.bridgeOnline;
     });
@@ -717,7 +832,7 @@ done
     }
 
     listEl.innerHTML = filtered.map((item) => {
-      const typeClass = item.type === "DIR_MIRROR" ? "badge-primary" : "badge";
+      const typeClass = isMirrorMountType(item.type) ? "badge-primary" : "badge";
       const modBadges = item.mods.map((m) => `<span class="badge badge-ok">${escapeHtml(m)}</span>`).join("");
       return `
         <div class="mount-row">
@@ -733,6 +848,10 @@ done
   }
 
   function updateConfigUI() {
+    const backendEl = $("cfg-mount-backend");
+    if (backendEl) {
+      backendEl.value = MOUNT_BACKENDS.includes(state.config.MOUNT_BACKEND) ? state.config.MOUNT_BACKEND : "auto";
+    }
     const setChecked = (id, val) => {
       const el = $(id);
       if (el) el.checked = val;
@@ -753,8 +872,8 @@ done
 
     if (!state.bridgeOnline) {
       listEl.innerHTML = `<div class="empty-state">
-        <strong>KernelSU bridge not detected</strong><br/>
-        Open this page from KernelSU Manager &rarr; Modules &rarr; UniMount &rarr; WebUI.
+        <strong>Root WebUI bridge not detected</strong><br/>
+        Open this page from KernelSU Manager / APatch &rarr; Modules &rarr; UniMount &rarr; WebUI.
       </div>`;
       return;
     }
@@ -762,6 +881,7 @@ done
     const filtered = state.modules.filter((m) => {
       if (state.filter === "overlay" && m.overlays.length === 0) return false;
       if (state.filter === "mounted" && !m.mounted) return false;
+      if (state.filter === "conflicts" && (m.conflictsLost.length + m.conflictsWon.length) === 0) return false;
       if (state.filter === "skipped" && !m.skipUnimount && !m.skipMount) return false;
       if (state.filter === "standalone" && m.sourceType !== "standalone") return false;
       if (state.search) {
@@ -793,12 +913,25 @@ done
         const parts = [];
         if (m.mountMirrors > 0) parts.push(`${m.mountMirrors} mirror${m.mountMirrors > 1 ? "s" : ""}`);
         if (m.mountBinds > 0) parts.push(`${m.mountBinds} bind${m.mountBinds > 1 ? "s" : ""}`);
-        badges.push(`<span class="badge badge-ok">Mounted${parts.length ? " · " + escapeHtml(parts.join(", ")) : ""}</span>`);
+        badges.push(`<span class="badge badge-ok">Mounted${parts.length ? " \u00b7 " + escapeHtml(parts.join(", ")) : ""}</span>`);
+      }
+      if (m.conflictsLost && m.conflictsLost.length > 0) {
+        badges.push(`<span class="badge badge-warn">${m.conflictsLost.length} shadowed</span>`);
+      }
+      if (m.conflictsWon && m.conflictsWon.length > 0) {
+        badges.push(`<span class="badge badge-primary">${m.conflictsWon.length} override${m.conflictsWon.length > 1 ? "s" : ""}</span>`);
       }
       if (m.isUpdatePending) badges.push(`<span class="badge badge-warn">Pending update</span>`);
       if (m.disabled) badges.push(`<span class="badge badge-danger">Disabled</span>`);
       if (m.skipUnimount || m.skipMount) badges.push(`<span class="badge badge-warn">Skipped</span>`);
       if (m.isOrphanCandidate) badges.push(`<span class="badge badge-danger">Orphan</span>`);
+
+      let conflictHtml = "";
+      if (m.conflictsLost && m.conflictsLost.length > 0) {
+        const preview = m.conflictsLost.slice(0, 3).map((c) => `${c.path} (by ${c.other})`).join(", ");
+        const more = m.conflictsLost.length > 3 ? ` +${m.conflictsLost.length - 3} more` : "";
+        conflictHtml = `<div class="mod-conflicts">Shadowed: ${escapeHtml(preview + more)}</div>`;
+      }
 
       const canDelete = m.sourceType === "standalone" && m.isOrphanCandidate && isSafeOrphanDirName(m.id);
       const controlsHtml = m.sourceType === "module"
@@ -839,6 +972,7 @@ done
           </div>
           <div class="badge-row">${badges.join("")}</div>
           <div class="mod-desc">${escapeHtml(m.description || "Installed module")}</div>
+          ${conflictHtml}
           <div class="mod-path">${escapeHtml(m.path)}</div>
           ${controlsHtml}
         </article>
@@ -891,6 +1025,7 @@ done
     } else {
       state.bridgeOnline = false;
       state.activeMounts = [];
+      state.conflicts = [];
       state.ledgerSource = "none";
       updateStatusUI({});
       renderModules();
@@ -916,6 +1051,9 @@ done
     } else if (mode === "ledger") {
       const res = await ksuExec("if [ -s /dev/unimount_active_mounts ]; then echo '# /dev/unimount_active_mounts'; cat /dev/unimount_active_mounts; elif [ -s /data/adb/unimount/active_mounts.list ]; then echo '# /data/adb/unimount/active_mounts.list'; cat /data/adb/unimount/active_mounts.list; else echo 'Active mount ledger is empty.'; fi");
       logEl.textContent = res.stdout || "Active mount ledger is empty.";
+    } else if (mode === "conflicts") {
+      const res = await ksuExec("if [ -s /dev/unimount_conflicts ]; then echo '# /dev/unimount_conflicts (path|winner|shadowed|backend)'; cat /dev/unimount_conflicts; elif [ -s /data/adb/unimount/conflicts.list ]; then echo '# /data/adb/unimount/conflicts.list (path|winner|shadowed|backend)'; cat /data/adb/unimount/conflicts.list; else echo 'No multi-module file conflicts recorded for this boot.'; fi");
+      logEl.textContent = res.stdout || "No multi-module file conflicts recorded for this boot.";
     } else {
       const res = await ksuExec("cat /data/adb/unimount/mount.log 2>/dev/null || echo 'mount.log is empty. Run metamount.sh from the Status tab to populate.'");
       logEl.textContent = res.stdout || "mount.log is empty.";
@@ -947,8 +1085,11 @@ done
       if (!el) return defVal;
       return el.checked ? "1" : "0";
     };
+    const backendEl = $("cfg-mount-backend");
+    const backend = backendEl && MOUNT_BACKENDS.includes(backendEl.value) ? backendEl.value : "auto";
     const mode = $("cfg-manual-mode") && $("cfg-manual-mode").checked ? "manual" : "auto";
     const payload = [
+      `MOUNT_BACKEND=${backend}`,
       `MOUNT_MODE=${mode}`,
       `SELINUX_MIRROR=${flag("cfg-selinux-mirror", "1")}`,
       `DIR_MIRROR_INJECT=${flag("cfg-dir-mirror", "1")}`,
@@ -958,10 +1099,13 @@ done
       `PROTECT_CRITICAL_PATHS=${flag("cfg-protect-critical", "1")}`
     ].join("\\n");
 
-    await runRootAction(
-      `mkdir -p /data/adb/unimount && printf '${payload}\\n' > /data/adb/unimount/config.conf`,
+    const res = await runRootAction(
+      `mkdir -p /data/adb/unimount && tmp='/data/adb/unimount/.config.conf.tmp.$$' && printf '${payload}\\n' > "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" /data/adb/unimount/config.conf || { rm -f "$tmp" 2>/dev/null; exit 1; }`,
       "Saved config.conf"
     );
+    if (res.errno === 0) {
+      state.reconcileNeeded = true;
+    }
     await refreshAll();
   }
 
@@ -1126,7 +1270,7 @@ done
     if (resetGuardBtn) {
       resetGuardBtn.addEventListener("click", async () => {
         await runRootAction(
-          "echo 0 > /data/adb/unimount/.boot_fail_count && rm -f /data/adb/unimount/.bypass_boot_id",
+          "echo 0 > /data/adb/unimount/.boot_fail_count && rm -f /data/adb/unimount/.bypass_boot_id /data/adb/unimount/.lateload_guard_pending /data/adb/unimount/.last_attempt_boot_id",
           "Bootloop guard reset"
         );
         await refreshAll();
@@ -1135,16 +1279,30 @@ done
 
     const mergeUpdates = async () => {
       const cmd = `
-        mkdir -p /data/adb/modules
+        mkdir -p /data/adb/modules /data/adb/unimount/.updates-backup.$$
+        failed=0
         for d in /data/adb/modules_update/*; do
           [ -d "$d" ] || continue
           id=$(basename "$d")
-          case "$id" in ''|.|..) continue ;; esac
-          rm -rf "/data/adb/modules/$id"
-          mv "$d" "/data/adb/modules/$id"
+          case "$id" in ''|.|..|-*|*[!A-Za-z0-9._-]*) continue ;; esac
+          live="/data/adb/modules/$id"
+          backup="/data/adb/unimount/.updates-backup.$$/${id}"
+          rm -rf -- "$backup"
+          if [ -d "$live" ]; then
+            mv -f -- "$live" "$backup" || { failed=1; continue; }
+          fi
+          if mv -f -- "$d" "$live"; then
+            rm -rf -- "$backup"
+          else
+            if [ -d "$backup" ]; then mv -f -- "$backup" "$live" || true; fi
+            failed=1
+          fi
         done
+        rm -rf -- "/data/adb/unimount/.updates-backup.$$"
+        [ "$failed" -eq 0 ]
       `;
-      await runRootAction(cmd, "Merged modules_update", 15000);
+      const res = await runRootAction(cmd, "Merged modules_update", 15000);
+      if (res.errno === 0) state.reconcileNeeded = true;
       await refreshAll();
     };
     const mergeBtn = $("btn-merge-now");
@@ -1152,16 +1310,69 @@ done
     if (mergeBtn) mergeBtn.addEventListener("click", mergeUpdates);
     if (syncBtn) syncBtn.addEventListener("click", mergeUpdates);
 
+    const runMetamount = async () => {
+      showToast("Running metamount.sh...");
+      const res = await runRootAction(
+        "if [ -f /data/adb/modules/unimount/metamount.sh ]; then sh /data/adb/modules/unimount/metamount.sh 2>&1; else sh /data/adb/metamodule/metamount.sh 2>&1; fi",
+        "metamount.sh completed",
+        20000
+      );
+      if (res.errno === 0) {
+        state.reconcileNeeded = false;
+      }
+      await refreshAll();
+      if (state.logView) loadLogs(state.logView);
+    };
+
     const runBtn = $("btn-run-metamount");
-    if (runBtn) {
-      runBtn.addEventListener("click", async () => {
-        showToast("Running metamount.sh...");
-        await runRootAction(
-          "if [ -f /data/adb/modules/unimount/metamount.sh ]; then sh /data/adb/modules/unimount/metamount.sh 2>&1; else sh /data/adb/metamodule/metamount.sh 2>&1; fi",
-          "metamount.sh completed",
-          20000
-        );
-        await refreshAll();
+    const reconcileNowBtn = $("btn-reconcile-now");
+    const dismissReconcileBtn = $("btn-dismiss-reconcile");
+    if (runBtn) runBtn.addEventListener("click", runMetamount);
+    if (reconcileNowBtn) reconcileNowBtn.addEventListener("click", runMetamount);
+    if (dismissReconcileBtn) {
+      dismissReconcileBtn.addEventListener("click", () => {
+        state.reconcileNeeded = false;
+        updateReconcileBanner();
+      });
+    }
+
+    const softRebootDialog = $("soft-reboot-dialog");
+    const openSoftRebootBtn = $("btn-soft-reboot");
+    const bannerSoftRebootBtn = $("btn-banner-soft-reboot");
+    const cancelSoftRebootBtn = $("btn-cancel-soft-reboot");
+    const confirmSoftRebootBtn = $("btn-confirm-soft-reboot");
+
+    const runSoftReboot = async () => {
+      showToast("Triggering guarded userspace soft reboot...");
+      await runRootAction(
+        "if [ -f /data/adb/modules/unimount/metamount.sh ]; then sh /data/adb/modules/unimount/metamount.sh --soft-reboot 2>&1; else sh /data/adb/metamodule/metamount.sh --soft-reboot 2>&1; fi",
+        "Soft reboot triggered (45s watchdog armed)",
+        8000
+      );
+    };
+
+    const promptSoftReboot = () => {
+      if (softRebootDialog && typeof softRebootDialog.showModal === "function") {
+        softRebootDialog.showModal();
+      } else if (window.confirm("Restart Android userspace (metamount.sh --soft-reboot with 45s auto-recovery watchdog) so newly mounted overlays take effect without resetting kernel boot_id?")) {
+        runSoftReboot();
+      }
+    };
+
+    if (openSoftRebootBtn) openSoftRebootBtn.addEventListener("click", promptSoftReboot);
+    if (bannerSoftRebootBtn) bannerSoftRebootBtn.addEventListener("click", promptSoftReboot);
+    if (cancelSoftRebootBtn && softRebootDialog) {
+      cancelSoftRebootBtn.addEventListener("click", () => softRebootDialog.close());
+    }
+    if (confirmSoftRebootBtn) {
+      confirmSoftRebootBtn.addEventListener("click", async () => {
+        if (softRebootDialog && softRebootDialog.open) softRebootDialog.close();
+        await runSoftReboot();
+      });
+    }
+    if (softRebootDialog) {
+      softRebootDialog.addEventListener("click", (e) => {
+        if (e.target === softRebootDialog) softRebootDialog.close();
       });
     }
 
@@ -1179,16 +1390,17 @@ done
         15000
       );
       if (res.errno === 0) {
+        state.reconcileNeeded = false;
         const summary = (res.stdout || "").trim().split(/\r?\n/).pop();
         showToast(summary || "Unmount completed");
       }
       await refreshAll();
-      if (state.logView === "ledger" || state.logView === "mountlog") loadLogs(state.logView);
+      if (state.logView === "ledger" || state.logView === "mountlog" || state.logView === "conflicts") loadLogs(state.logView);
     };
 
     if (openUnmountBtn) {
       openUnmountBtn.addEventListener("click", () => {
-        const mirrors = state.activeMounts.filter((m) => m.type === "DIR_MIRROR").length;
+        const mirrors = state.activeMounts.filter((m) => isMirrorMountType(m.type)).length;
         const binds = state.activeMounts.length - mirrors;
         const msg =
           `Detach ${binds} file bind(s) and ${mirrors} directory mirror(s) currently tracked in /dev/unimount_active_mounts without rebooting.`;
@@ -1233,15 +1445,16 @@ done
         return;
       }
 
+      let res = null;
       if (action === "whitelist") {
         if (t.checked) {
-          await runRootAction(
-            `grep -Fxq -- '${modId}' /data/adb/unimount/modules.txt 2>/dev/null || printf '%s\\n' '${modId}' >> /data/adb/unimount/modules.txt`,
+          res = await runRootAction(
+            `grep -Fxq -- ${shellQuote(modId)} /data/adb/unimount/modules.txt 2>/dev/null || printf '%s\\n' ${shellQuote(modId)} >> /data/adb/unimount/modules.txt`,
             `Added ${modId} to whitelist`
           );
         } else {
-          await runRootAction(
-            `grep -Fxv -- '${modId}' /data/adb/unimount/modules.txt > /data/adb/unimount/.modules.tmp 2>/dev/null || true; mv /data/adb/unimount/.modules.tmp /data/adb/unimount/modules.txt`,
+          res = await runRootAction(
+            `tmp='/data/adb/unimount/.modules.tmp.$$'; grep -Fxv -- ${shellQuote(modId)} /data/adb/unimount/modules.txt > "$tmp" 2>/dev/null || :; mv -f "$tmp" /data/adb/unimount/modules.txt || { rm -f "$tmp" 2>/dev/null; exit 1; }`,
             `Removed ${modId} from whitelist`
           );
         }
@@ -1251,10 +1464,13 @@ done
           return;
         }
         if (t.checked) {
-          await runRootAction(`touch '${modPath}/${action}'`, `Set ${action} on ${modId}`);
+          res = await runRootAction(`touch ${shellQuote(modPath + "/" + action)}`, `Set ${action} on ${modId}`);
         } else {
-          await runRootAction(`rm -f '${modPath}/${action}'`, `Cleared ${action} on ${modId}`);
+          res = await runRootAction(`rm -f ${shellQuote(modPath + "/" + action)}`, `Cleared ${action} on ${modId}`);
         }
+      }
+      if (res && res.errno === 0) {
+        state.reconcileNeeded = true;
       }
       await refreshAll();
     });
@@ -1281,7 +1497,7 @@ done
         return;
       }
 
-      await runRootAction(`rm -rf '/data/adb/${dirName}'`, `Removed /data/adb/${dirName}`);
+      await runRootAction(`rm -rf -- ${shellQuote('/data/adb/' + dirName)}`, `Removed /data/adb/${dirName}`);
       await refreshAll();
     });
 

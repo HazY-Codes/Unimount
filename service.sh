@@ -22,10 +22,15 @@ fi
 
 mkdir -p "$CONF_DIR"
 
-# Track execution per kernel boot_id instead of persistent mount.log presence
+# Track execution per kernel boot_id and re-mount if late-load ephemeral root re-entered with empty ledgers
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "unknown")
 LAST_BOOT_ID=$(cat "$CONF_DIR/.last_mount_boot_id" 2>/dev/null || echo "")
+BYPASS_BOOT_ID=$(cat "$CONF_DIR/.bypass_boot_id" 2>/dev/null || echo "")
 
-if [ "$BOOT_ID" != "$LAST_BOOT_ID" ]; then
+if [ "$BOOT_ID" = "$BYPASS_BOOT_ID" ]; then
+  exit 0
+fi
+
+if [ "$BOOT_ID" != "$LAST_BOOT_ID" ] || { [ ! -s /dev/unimount_active_mounts ] && [ ! -s "$CONF_DIR/active_mounts.list" ]; }; then
   sh "$MODDIR/metamount.sh"
 fi

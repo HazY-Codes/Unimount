@@ -46,6 +46,18 @@
     </header>
 
     <main class="view-container">
+      <!-- Global Live Reconcile Banner (shown across tabs when config or module flags change) -->
+      <div id="reconcile-banner" class="alert-banner alert-reconcile" style="display:none;">
+        <div class="alert-body">
+          <strong>Configuration changed</strong>
+          <span>Run <code>metamount.sh</code> to reconcile active mounts, or soft-reboot userspace if framework overlays changed.</span>
+        </div>
+        <div class="alert-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-reconcile-now">Reconcile now</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-dismiss-reconcile">Dismiss</button>
+        </div>
+      </div>
+
       <!-- TAB 1: STATUS -->
       <section class="tab-panel active" id="panel-status" role="tabpanel">
         <!-- Hero Status Banner -->
@@ -66,8 +78,9 @@
               <span class="hero-pill hero-pill-danger" id="hero-pill-alert" style="display:none;">Bypassed</span>
             </div>
             <div class="hero-sub-row">
-              <span class="mono" id="hero-version">Version: v2.5.1 (251)</span>
+              <span class="mono" id="hero-version">Version: v2.6.0 (260)</span>
               <span class="hero-pill hero-pill-subtle" id="hero-pill-mode">Auto</span>
+              <span class="hero-pill hero-pill-subtle" id="hero-pill-backend">mirror_bind</span>
             </div>
           </div>
         </div>
@@ -101,11 +114,23 @@
           <button type="button" class="btn btn-primary btn-sm" id="btn-merge-now">Merge</button>
         </div>
 
+        <div id="softreboot-banner" class="alert-banner" style="display:none;">
+          <div class="alert-body">
+            <strong>Userspace soft reboot recommended</strong>
+            <span>Framework, font, or app overlays were mounted on a live late-load session. Soft-reboot Zygote so running services load them.</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-banner-soft-reboot">Soft reboot</button>
+        </div>
+
         <!-- Quick Actions -->
         <div class="action-bar">
           <button type="button" class="btn btn-tonal" id="btn-run-metamount">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
             <span>Run metamount.sh</span>
+          </button>
+          <button type="button" class="btn btn-outline" id="btn-soft-reboot">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Soft reboot</span>
           </button>
           <button type="button" class="btn btn-danger-outline" id="btn-emergency-unmount">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
@@ -253,7 +278,7 @@
         <div class="outlined-card">
           <div class="search-wrap" id="mount-search-wrap" style="display:none;">
             <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="mount-search" placeholder="Filter by module, path, DIR_MIRROR or FILE_BIND..." autocomplete="off" />
+            <input type="text" id="mount-search" placeholder="Filter by module, path, DIR_MIRROR, OVERLAYFS or FILE_BIND..." autocomplete="off" />
           </div>
           <div class="mount-list" id="active-mounts-list">
             <div class="empty-state">No active mounts recorded for this boot.</div>
@@ -283,11 +308,28 @@
         <div class="outlined-card">
           <div class="setting-row">
             <span class="setting-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 7 12 12 2 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+            </span>
+            <div class="setting-info">
+              <div class="setting-title">Mount backend</div>
+              <div class="setting-desc"><code>auto</code> selects <code>mirror_bind</code> first for ephemeral root &amp; Knox <code>0x0</code> safety; <code>overlayfs</code> and <code>tmpfs_bind</code> auto-fallback if rejected.</div>
+            </div>
+            <select class="select-pill mono" id="cfg-mount-backend" aria-label="Mount backend">
+              <option value="auto">Auto (Ephemeral-First)</option>
+              <option value="mirror_bind">Mirror + File Bind (Universal)</option>
+              <option value="tmpfs_bind">Tmpfs RAM Mirror + Bind</option>
+              <option value="overlayfs">Kernel OverlayFS (Auto-Fallback)</option>
+              <option value="file_bind_only">File Bind Only (Stealth)</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <span class="setting-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             </span>
             <div class="setting-info">
               <div class="setting-title">Manual whitelist mode</div>
-              <div class="setting-desc">Only mount module IDs listed in <code>/data/adb/unimount/modules.txt</code>. Off mounts all eligible overlay modules.</div>
+              <div class="setting-desc">Only mount module IDs listed in <code>/data/adb/unimount/modules.txt</code> (in exact listed priority order). Off mounts all eligible overlay modules.</div>
             </div>
             <label class="switch" aria-label="Manual whitelist mode">
               <input type="checkbox" id="cfg-manual-mode" />
@@ -315,7 +357,7 @@
             </span>
             <div class="setting-info">
               <div class="setting-title">Directory mirror injection</div>
-              <div class="setting-desc">Stages minimal-ancestor mirrors in <code>/data/adb/unimount/mirror</code> to inject new files and folders without OverlayFS or tmpfs.</div>
+              <div class="setting-desc">Stages minimal-ancestor mirrors in <code>/data/adb/unimount/mirror</code> (with <code>.replace</code>, whiteout, and zero-copy large-file stub binds) to inject new files and folders.</div>
             </div>
             <label class="switch" aria-label="Directory mirror injection">
               <input type="checkbox" id="cfg-dir-mirror" checked />
@@ -416,7 +458,7 @@
 
         <h2 class="section-heading">COVERAGE</h2>
         <div class="outlined-card note-card">
-          All changes are applied with read-only bind mounts and minimal-ancestor mirrors under <code>/data/adb/unimount/mirror</code>. Physical partitions are never remounted read-write, leaving Knox <code>0x0</code> untouched across soft reboots.
+          All changes are applied with read-only bind mounts and minimal-ancestor mirrors under <code>/data/adb/unimount/mirror</code> (or optional <code>tmpfs_bind</code> / read-only <code>overlayfs</code>). Physical partitions are never remounted read-write, leaving Knox <code>0x0</code> untouched across soft reboots.
         </div>
 
         <h2 class="section-heading">/DATA/ADB HYGIENE</h2>
@@ -447,6 +489,7 @@
             <button type="button" class="chip active" data-filter="all">All</button>
             <button type="button" class="chip" data-filter="overlay">Overlay</button>
             <button type="button" class="chip" data-filter="mounted">Mounted</button>
+            <button type="button" class="chip" data-filter="conflicts">Conflicts</button>
             <button type="button" class="chip" data-filter="skipped">Skipped</button>
             <button type="button" class="chip" data-filter="standalone">Standalone</button>
           </div>
@@ -468,9 +511,10 @@
         </div>
 
         <div class="outlined-card diag-card">
-          <div class="segmented-group" id="log-view-tabs" role="tablist" aria-label="Log source">
+          <div class="segmented-group segmented-group-4" id="log-view-tabs" role="tablist" aria-label="Log source">
             <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-log-view="mountlog">mount.log</button>
             <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="ledger">Active ledger</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="conflicts">Conflicts</button>
             <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="procmounts">/proc/mounts</button>
           </div>
 
@@ -522,6 +566,19 @@
       <div class="dialog-actions">
         <button type="button" class="btn btn-outline" id="btn-cancel-unmount">Cancel</button>
         <button type="button" class="btn btn-danger" id="btn-confirm-unmount">Unmount all</button>
+      </div>
+    </dialog>
+
+    <!-- Confirmation Dialog for Userspace Soft Reboot -->
+    <dialog id="soft-reboot-dialog" class="dialog" aria-labelledby="soft-reboot-dialog-title">
+      <h3 id="soft-reboot-dialog-title">Soft-reboot Android userspace?</h3>
+      <p class="dialog-body">
+        Restarts Zygote and Android userspace with a 45-second auto-recovery watchdog (automatically detaching overlays if <code>system_server</code> fails to stabilize) without resetting kernel <code>boot_id</code> or losing ephemeral root (<code>UniRoot</code> / <code>DFRoot</code> / <code>GhostLock</code>).
+      </p>
+      <div class="dialog-cmd mono">sh /data/adb/modules/unimount/metamount.sh --soft-reboot</div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-outline" id="btn-cancel-soft-reboot">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-soft-reboot">Soft reboot</button>
       </div>
     </dialog>
 

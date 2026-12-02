@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* UniMount v2.5.1 — Cool Slate & Periwinkle Utility Theme (Light/Dark/System + Monet) */
+/* UniMount v2.6.0 — Cool Slate & Periwinkle Utility Theme (Light/Dark/System + Monet) */
 
 @import url("https://mui.kernelsu.org/internal/colors.css");
 
@@ -522,6 +522,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 13px 16px;
   border-radius: var(--um-radius-md);
@@ -536,11 +537,25 @@ a:focus-visible {
   border-color: transparent;
 }
 
+.alert-banner.alert-reconcile {
+  border-color: var(--um-primary);
+  background: var(--um-surface-high);
+}
+
 .alert-body {
   display: flex;
   flex-direction: column;
   gap: 2px;
   font-size: 12.5px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 /* Tonal Environment Info Card */
@@ -1046,13 +1061,46 @@ a:focus-visible {
   flex: 1;
 }
 
-/* Segmented Control */
+/* Segmented Control & Select Pill */
+.select-pill {
+  min-height: 40px;
+  max-width: 210px;
+  padding: 6px 12px;
+  border-radius: var(--um-radius-md);
+  border: 1px solid var(--um-outline-variant);
+  background: var(--um-surface-low);
+  color: var(--um-on-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.select-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mod-conflicts {
+  font-family: var(--um-font-ui);
+  font-size: 11px;
+  color: var(--um-warning);
+  background: var(--um-warning-container);
+  padding: 6px 10px;
+  border-radius: var(--um-radius-sm);
+  word-break: break-all;
+}
+
 .segmented-group {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   border: 1px solid var(--um-outline-variant);
   border-radius: var(--um-radius-pill);
   overflow: hidden;
+}
+
+.segmented-group-4 {
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .seg-btn {

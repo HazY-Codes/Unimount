@@ -2,7 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/system/bin:/vendor/bin:$PATH"
 
-VERSION="v2.5.1"
+# Enforce execution inside PID 1 (init) global mount namespace for ephemeral/late-load and terminal invocations
+if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc/self/ns/mnt ]; then
+  _self_ns=$(readlink /proc/self/ns/mnt 2>/dev/null || echo "")
+  _init_ns=$(readlink /proc/1/ns/mnt 2>/dev/null || echo "")
+  if [ -n "$_self_ns" ] && [ -n "$_init_ns" ] && [ "$_self_ns" != "$_init_ns" ] && command -v nsenter >/dev/null 2>&1; then
+    _UNIMOUNT_NSENTERED=1 exec nsenter -t 1 -m -- /system/bin/sh "$0" "$@"
+  fi
+fi
+
+VERSION="v2.6.0"
 MODDIR=${0%/*}
 CONF_DIR="/data/adb/unimount"
 LOG_FILE="$CONF_DIR/mount.log"
@@ -10,13 +19,20 @@ MIRROR_ROOT="$CONF_DIR/mirror"
 MODULES_DIR="/data/adb/modules"
 ACTIVE_MOUNTS="$CONF_DIR/active_mounts.list"
 DEV_LEDGER="/dev/unimount_active_mounts"
+CONFLICTS_FILE="$CONF_DIR/conflicts.list"
+DEV_CONFLICTS="/dev/unimount_conflicts"
 LOCK_DIR="$CONF_DIR/.lock"
 ACTION_MODE="${1:-mount}"
+LARGE_FILE_BYTES=262144
 
 ELIGIBLE_TREES="$CONF_DIR/.mirror_trees.tmp"
+ORDERED_MODS="$CONF_DIR/.mirror_ordered_mods.tmp"
 CAND_ANCS="$CONF_DIR/.mirror_cand_ancs.tmp"
 FINAL_ANCS="$CONF_DIR/.mirror_final_ancs.tmp"
 TOUCHED_DIRS="$CONF_DIR/.mirror_touched_dirs.tmp"
+OPAQUE_DIRS="$CONF_DIR/.mirror_opaque_dirs.tmp"
+WHITEOUT_PATHS="$CONF_DIR/.mirror_whiteouts.tmp"
+CLAIMED_PATHS="$CONF_DIR/.mirror_claimed.tmp"
 INNER_BINDS="$CONF_DIR/.mirror_inner_binds.tmp"
 MIRRORED_ANCS="$CONF_DIR/.mirrored_ancs.tmp"
 
@@ -47,7 +63,7 @@ another_metamodule_active() {
 
 # Normal mount runs stand down before touching /data/adb/unimount if disabled or superseded
 case "$ACTION_MODE" in
-  --unmount-all|unmount|unmount-all) ;;
+  --unmount-all|unmount|unmount-all|--soft-reboot|soft-reboot) ;;
   *)
     if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
       exit 0
@@ -92,7 +108,11 @@ acquire_lock() {
     ''|0|*[!0-9]*) ;;
     *)
       if kill -0 "$_old_pid" 2>/dev/null; then
-        return 1
+        _lock_cmd=$(tr '\0' ' ' < "/proc/$_old_pid/cmdline" 2>/dev/null || echo "")
+        case "$_lock_cmd" in
+          *metamount.sh*|*unimount*) return 1 ;;
+          *) ;;
+        esac
       fi
       ;;
   esac
@@ -119,7 +139,8 @@ cleanup_runtime() {
     rm -rf "$LOCK_DIR" 2>/dev/null
   fi
   rm -f "$CONF_DIR"/.mirror_*.tmp "$CONF_DIR"/.mirrored_ancs.tmp \
-    "$CONF_DIR"/.active_mounts.tmp "$CONF_DIR"/.unmount_*.tmp 2>/dev/null
+    "$CONF_DIR"/.active_mounts.tmp "$CONF_DIR"/.unmount_*.tmp \
+    "$CONF_DIR"/.ov_*.tmp 2>/dev/null
 }
 
 trap 'cleanup_runtime' EXIT
@@ -128,19 +149,24 @@ trap 'cleanup_runtime; exit 143' TERM
 
 sync_ledgers() {
   [ -f "$ACTIVE_MOUNTS" ] || : > "$ACTIVE_MOUNTS"
+  [ -f "$CONFLICTS_FILE" ] || : > "$CONFLICTS_FILE"
   if [ -w /dev ] || [ -w "$DEV_LEDGER" ]; then
     cp -f "$ACTIVE_MOUNTS" "$DEV_LEDGER" 2>/dev/null && chmod 0600 "$DEV_LEDGER" 2>/dev/null || true
+  fi
+  if [ -w /dev ] || [ -w "$DEV_CONFLICTS" ]; then
+    cp -f "$CONFLICTS_FILE" "$DEV_CONFLICTS" 2>/dev/null && chmod 0600 "$DEV_CONFLICTS" 2>/dev/null || true
   fi
 }
 
 reset_bootloop_guard() {
   echo "0" > "$CONF_DIR/.boot_fail_count"
   echo "$BOOT_ID" > "$CONF_DIR/.last_good_boot_id"
-  rm -f "$CONF_DIR/.bypass_boot_id"
+  rm -f "$CONF_DIR/.bypass_boot_id" "$CONF_DIR/.lateload_guard_pending"
 }
 
 # Safe KEY=VALUE config parser (handles missing trailing newline; never executes shell code)
 load_config() {
+  MOUNT_BACKEND="auto"
   MOUNT_MODE="auto"
   SELINUX_MIRROR="1"
   DIR_MIRROR_INJECT="1"
@@ -154,6 +180,12 @@ load_config() {
     _k=$(printf '%s' "$_k" | tr -d ' \t\r')
     _v=$(printf '%s' "$_v" | tr -d ' \t\r"')
     case "$_k" in
+      MOUNT_BACKEND)
+        case "$_v" in
+          auto|mirror_bind|tmpfs_bind|overlayfs|file_bind_only) MOUNT_BACKEND="$_v" ;;
+          *) MOUNT_BACKEND="auto" ;;
+        esac
+        ;;
       MOUNT_MODE)
         [ "$_v" = "manual" ] && MOUNT_MODE="manual" || MOUNT_MODE="auto" ;;
       SELINUX_MIRROR)
@@ -170,6 +202,40 @@ load_config() {
         [ "$_v" = "0" ] && PROTECT_CRITICAL_PATHS="0" || PROTECT_CRITICAL_PATHS="1" ;;
     esac
   done < "$CONF_DIR/config.conf"
+}
+
+detect_root_env() {
+  _prov="KernelSU"
+  if [ -d /data/adb/uniroot ] || [ -e /dev/uniroot ] || command -v uniroot >/dev/null 2>&1; then
+    _prov="UniRoot"
+  elif [ -d /data/adb/dfroot ] || [ -e /dev/dfroot ] || command -v dfroot >/dev/null 2>&1; then
+    _prov="DFRoot"
+  elif [ -d /data/adb/ghostlock ] || [ -e /dev/ghostlock ] || command -v ghostlock >/dev/null 2>&1; then
+    _prov="GhostLock"
+  elif [ -f /data/adb/ksud ] || [ -d /data/adb/ksu ]; then
+    _prov="KernelSU"
+  elif [ -f /data/adb/apd ] || [ -d /data/adb/ap ]; then
+    _prov="APatch"
+  elif [ -d /data/adb/magisk ]; then
+    _prov="Magisk"
+  fi
+
+  if [ "$BOOT_COMPLETED" = "1" ]; then
+    ROOT_ENV="$_prov (late-load)"
+  else
+    ROOT_ENV="$_prov (early-boot)"
+  fi
+}
+
+resolve_effective_backend() {
+  if [ "$DIR_MIRROR_INJECT" != "1" ] || [ "$MOUNT_BACKEND" = "file_bind_only" ]; then
+    EFFECTIVE_BACKEND="file_bind_only"
+  elif [ "$MOUNT_BACKEND" = "auto" ]; then
+    # Ephemeral-First default: mirror_bind works across UniRoot, DFRoot, GhostLock, KSU, APatch, and Knox 0x0 stock kernels
+    EFFECTIVE_BACKEND="mirror_bind"
+  else
+    EFFECTIVE_BACKEND="$MOUNT_BACKEND"
+  fi
 }
 
 # Unified /proc/self/mountinfo (preferred) and /proc/mounts reader
@@ -197,6 +263,58 @@ read_mount_table() {
 is_target_mounted() {
   _tgt="$1"
   read_mount_table | awk -F'\t' -v tgt="$_tgt" '$2 == tgt { found=1; exit } END { exit !found }'
+}
+
+is_target_mounted_in_pid() {
+  _chk_pid="$1"
+  _chk_tgt="$2"
+  [ -r "/proc/$_chk_pid/mountinfo" ] || return 1
+  awk -v tgt="$_chk_tgt" '
+    {
+      mp = $5
+      gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\134/, "\\", mp)
+      if (mp == tgt) { found=1; exit }
+    }
+    END { exit !found }
+  ' "/proc/$_chk_pid/mountinfo" 2>/dev/null
+}
+
+list_mounts_under_prefix_in_pid() {
+  _l_pid="$1"
+  _l_pfx="${2%/}"
+  [ -r "/proc/$_l_pid/mountinfo" ] || return 0
+  awk -v pfx="$_l_pfx" '
+    {
+      mp = $5
+      gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\134/, "\\", mp)
+      if (mp == pfx || substr(mp, 1, length(pfx) + 1) == pfx "/") {
+        print length(mp) "\t" mp
+      }
+    }
+  ' "/proc/$_l_pid/mountinfo" 2>/dev/null | sort -rn | cut -f2-
+}
+
+detach_target_from_live_namespaces() {
+  _dt_tgt="$1"
+  [ -n "$_dt_tgt" ] || return 0
+  command -v nsenter >/dev/null 2>&1 || return 0
+  _init_ns=$(readlink /proc/1/ns/mnt 2>/dev/null || echo "")
+  _seen_ns="|${_init_ns}|"
+
+  for _pname in zygote64 zygote system_server; do
+    for _pid in $(pidof "$_pname" 2>/dev/null); do
+      [ -r "/proc/$_pid/ns/mnt" ] || continue
+      _p_ns=$(readlink "/proc/$_pid/ns/mnt" 2>/dev/null || echo "")
+      [ -n "$_p_ns" ] || continue
+      case "$_seen_ns" in *"|$_p_ns|"*) continue ;; esac
+      _seen_ns="${_seen_ns}${_p_ns}|"
+
+      list_mounts_under_prefix_in_pid "$_pid" "$_dt_tgt" | while IFS= read -r _sub_mp; do
+        [ -n "$_sub_mp" ] || continue
+        nsenter -t "$_pid" -m -- umount "$_sub_mp" 2>/dev/null || nsenter -t "$_pid" -m -- umount -l "$_sub_mp" 2>/dev/null || true
+      done
+    done
+  done
 }
 
 list_mounts_under_prefix() {
@@ -236,6 +354,13 @@ count_ledger_type() {
   awk -F'|' -v t="$_type" '$4 == t { c++ } END { print c + 0 }' "$ACTIVE_MOUNTS" 2>/dev/null
 }
 
+is_mirror_mount_type() {
+  case "$1" in
+    DIR_MIRROR|TMPFS_MIRROR|OVERLAYFS) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 unmount_all_mounts() {
   _combined="$CONF_DIR/.unmount_all.tmp"
   _ordered="$CONF_DIR/.unmount_rev.tmp"
@@ -260,26 +385,28 @@ unmount_all_mounts() {
       if [ -z "$_u_type" ]; then
         case "$_u_src" in
           "$MIRROR_ROOT"/*) _u_type="DIR_MIRROR" ;;
+          overlay:*) _u_type="OVERLAYFS" ;;
           *) _u_type="FILE_BIND" ;;
         esac
       fi
 
-      if [ "$_u_type" = "DIR_MIRROR" ]; then
+      if is_mirror_mount_type "$_u_type"; then
         _was_mounted=0
         is_target_mounted "$_u_dst" && _was_mounted=1
         umount_under_prefix "$_u_dst"
         if is_target_mounted "$_u_dst"; then
           if umount_one "$_u_dst"; then
             _detached_mirrors=$((_detached_mirrors + 1))
-            log_msg "[EMERGENCY_UNMOUNT] ${_u_mod:-unknown} -> $_u_dst (DIR_MIRROR)"
+            log_msg "[EMERGENCY_UNMOUNT] ${_u_mod:-unknown} -> $_u_dst ($_u_type)"
           else
             _failed=$((_failed + 1))
             log_msg "[WARN_UNMOUNT] Failed to detach mirror $_u_dst"
           fi
         elif [ "$_was_mounted" = "1" ]; then
           _detached_mirrors=$((_detached_mirrors + 1))
-          log_msg "[EMERGENCY_UNMOUNT] ${_u_mod:-unknown} -> $_u_dst (DIR_MIRROR)"
+          log_msg "[EMERGENCY_UNMOUNT] ${_u_mod:-unknown} -> $_u_dst ($_u_type)"
         fi
+        detach_target_from_live_namespaces "$_u_dst"
       elif is_target_mounted "$_u_dst"; then
         if umount_one "$_u_dst"; then
           _detached_binds=$((_detached_binds + 1))
@@ -288,6 +415,9 @@ unmount_all_mounts() {
           _failed=$((_failed + 1))
           log_msg "[WARN_UNMOUNT] Failed to detach bind $_u_dst"
         fi
+        detach_target_from_live_namespaces "$_u_dst"
+      else
+        detach_target_from_live_namespaces "$_u_dst"
       fi
     done < "$_ordered"
   fi
@@ -296,6 +426,7 @@ unmount_all_mounts() {
     [ -n "$_m_tgt" ] || continue
     umount_under_prefix "$_m_tgt"
     umount_one "$_m_tgt"
+    detach_target_from_live_namespaces "$_m_tgt"
   done
 
   umount_under_prefix "$MIRROR_ROOT"
@@ -308,6 +439,8 @@ unmount_all_mounts() {
   fi
 
   : > "$ACTIVE_MOUNTS"
+  : > "$CONFLICTS_FILE"
+  rm -f "$CONF_DIR/.soft_reboot_needed" 2>/dev/null
   sync_ledgers
 
   log_msg "[EMERGENCY_UNMOUNT] $(date '+%Y-%m-%d %H:%M:%S') Detached $_detached_binds FILE_BIND and $_detached_mirrors DIR_MIRROR mount(s) (failed: $_failed)"
@@ -315,9 +448,69 @@ unmount_all_mounts() {
   exit 0
 }
 
+soft_reboot_userspace() {
+  load_config
+  BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "unknown")
+  _pre_ss_pid=$(pidof system_server 2>/dev/null || echo "")
+  echo "0" > "$CONF_DIR/.soft_reboot_needed"
+  log_msg "[SOFT_REBOOT] $(date '+%Y-%m-%d %H:%M:%S') Restarting Android userspace (zygote) with 45s auto-recovery watchdog (prev system_server: ${_pre_ss_pid:-none})..."
+
+  # Release runtime lock before spawning watchdog so emergency auto-unmount is never blocked
+  cleanup_runtime
+  (
+    trap - EXIT INT TERM
+    _elapsed=0
+    _new_ss_pid=""
+    _stable_ticks=0
+    _crash_count=0
+    _last_seen_pid=""
+
+    while [ "$_elapsed" -lt 45 ]; do
+      sleep 3
+      _elapsed=$((_elapsed + 3))
+      _cur_pid=$(pidof system_server 2>/dev/null || echo "")
+      if [ -n "$_cur_pid" ] && [ "$_cur_pid" != "$_pre_ss_pid" ]; then
+        if [ "$_cur_pid" = "$_last_seen_pid" ]; then
+          _stable_ticks=$((_stable_ticks + 1))
+          if [ "$_stable_ticks" -ge 5 ]; then
+            _new_ss_pid="$_cur_pid"
+            break
+          fi
+        else
+          [ -n "$_last_seen_pid" ] && _crash_count=$((_crash_count + 1))
+          _last_seen_pid="$_cur_pid"
+          _stable_ticks=1
+        fi
+      else
+        [ -n "$_last_seen_pid" ] && _crash_count=$((_crash_count + 1))
+        _stable_ticks=0
+      fi
+    done
+
+    if [ -n "$_new_ss_pid" ] && [ "$_crash_count" -lt 2 ]; then
+      reset_bootloop_guard
+      log_msg "[SOFT_REBOOT_OK] $(date '+%Y-%m-%d %H:%M:%S') Userspace soft reboot stabilized (system_server pid: $_new_ss_pid)"
+    elif [ "$BOOTLOOP_GUARD" = "1" ]; then
+      log_msg "[SOFT_REBOOT_RECOVERY] $(date '+%Y-%m-%d %H:%M:%S') Userspace failed to stabilize after soft reboot (crashes: $_crash_count); auto-detaching all UniMount mounts and restarting zygote!"
+      echo "$BOOT_ID" > "$CONF_DIR/.bypass_boot_id"
+      echo "2" > "$CONF_DIR/.boot_fail_count"
+      rm -f "$CONF_DIR/.lateload_guard_pending" 2>/dev/null
+      sh "$MODDIR/metamount.sh" --unmount-all >/dev/null 2>&1
+      setprop ctl.restart zygote 2>/dev/null || killall zygote zygote64 2>/dev/null || true
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+
+  setprop ctl.restart zygote 2>/dev/null || killall zygote zygote64 2>/dev/null || true
+  echo "UniMount $VERSION: Soft reboot triggered with 45s auto-recovery watchdog."
+  exit 0
+}
+
 case "$ACTION_MODE" in
   --unmount-all|unmount|unmount-all)
     unmount_all_mounts
+    ;;
+  --soft-reboot|soft-reboot)
+    soft_reboot_userspace
     ;;
 esac
 
@@ -328,8 +521,11 @@ PREV_MOUNT_BOOT_ID=$(cat "$CONF_DIR/.last_mount_boot_id" 2>/dev/null || echo "")
 BOOT_COMPLETED=$(getprop sys.boot_completed 2>/dev/null || echo "0")
 SELINUX_STATE=$(getenforce 2>/dev/null || echo "Enforcing")
 
+detect_root_env
+resolve_effective_backend
+
 printf '=== UniMount %s Run: %s ===\n' "$VERSION" "$(date '+%Y-%m-%d %H:%M:%S')" > "$LOG_FILE"
-log_msg "[INFO] Mode: $MOUNT_MODE | SELinux: $SELINUX_STATE (Mirror: $SELINUX_MIRROR) | DirMirror: $DIR_MIRROR_INJECT | Guard: $BOOTLOOP_GUARD | CriticalProtect: $PROTECT_CRITICAL_PATHS"
+log_msg "[INFO] Backend: $MOUNT_BACKEND->$EFFECTIVE_BACKEND | Env: $ROOT_ENV | Mode: $MOUNT_MODE | SELinux: $SELINUX_STATE (Mirror: $SELINUX_MIRROR) | DirMirror: $DIR_MIRROR_INJECT | Guard: $BOOTLOOP_GUARD | CriticalProtect: $PROTECT_CRITICAL_PATHS"
 
 # Safe Mode bypass (Android Safe Mode or KernelSU safe-mode marker)
 SAFE_PERSIST=$(getprop persist.sys.safemode 2>/dev/null || echo "0")
@@ -343,12 +539,14 @@ fi
 # Clear ledgers only on a fresh cold boot (retained across soft reboots)
 if [ "$BOOT_ID" != "$PREV_MOUNT_BOOT_ID" ]; then
   : > "$ACTIVE_MOUNTS"
+  : > "$CONFLICTS_FILE"
   sync_ledgers
 else
   if [ ! -s "$ACTIVE_MOUNTS" ] && [ -s "$DEV_LEDGER" ]; then
     cp -f "$DEV_LEDGER" "$ACTIVE_MOUNTS" 2>/dev/null || true
   fi
   [ -f "$ACTIVE_MOUNTS" ] || : > "$ACTIVE_MOUNTS"
+  : > "$CONFLICTS_FILE"
   sync_ledgers
 fi
 
@@ -545,6 +743,38 @@ resolve_target_selinux_ctx() {
   echo "$_fallback_ctx"
 }
 
+get_file_size() {
+  _sz=$(stat -c '%s' "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d ' \t\r')
+  case "$_sz" in
+    ''|*[!0-9]*) echo 0 ;;
+    *) echo "$_sz" ;;
+  esac
+}
+
+apply_module_file_posix_attrs() {
+  _af_src="$1"
+  _af_dst="$2"
+  _af_target="$3"
+  if [ -f "$_af_dst" ] && [ ! -L "$_af_dst" ]; then
+    clone_posix_attrs "$_af_dst" "$_af_target"
+  else
+    case "$_af_dst" in
+      */bin/*|*/xbin/*)
+        chmod 0755 "$_af_target" 2>/dev/null
+        chown 0:2000 "$_af_target" 2>/dev/null
+        ;;
+      *)
+        if [ -x "$_af_src" ]; then
+          chmod 0755 "$_af_target" 2>/dev/null
+        else
+          chmod 0644 "$_af_target" 2>/dev/null
+        fi
+        chown 0:0 "$_af_target" 2>/dev/null
+        ;;
+    esac
+  fi
+}
+
 module_is_eligible() {
   _mid="$1"
   _mdir="$MODULES_DIR/$_mid"
@@ -559,45 +789,72 @@ module_is_eligible() {
   return 0
 }
 
-# Tear down previous mirrors and prune stale binds before rebuilding
+# Tear down previous mirrors, overlays, and binds before rebuilding in priority order
 MIRROR_TEARDOWN_OK=1
 teardown_and_reconcile_mounts() {
   _tmp_list="$CONF_DIR/.active_mounts.tmp"
+  _rev_list="$CONF_DIR/.unmount_rev.tmp"
   : > "$_tmp_list"
 
   if [ -s "$ACTIVE_MOUNTS" ]; then
+    if command -v awk >/dev/null 2>&1; then
+      awk -F'|' 'NF >= 2 && !seen[$2]++ { lines[++n] = $0 } END { for (i = n; i >= 1; i--) print lines[i] }' "$ACTIVE_MOUNTS" > "$_rev_list" 2>/dev/null
+    else
+      cp -f "$ACTIVE_MOUNTS" "$_rev_list" 2>/dev/null
+    fi
+
     while IFS='|' read -r _rec_mod _rec_dst _rec_src _rec_type; do
       [ -n "$_rec_mod" ] && [ -n "$_rec_dst" ] || continue
       if [ -z "$_rec_type" ]; then
         case "$_rec_src" in
           "$MIRROR_ROOT"/*) _rec_type="DIR_MIRROR" ;;
+          overlay:*) _rec_type="OVERLAYFS" ;;
           *) _rec_type="FILE_BIND" ;;
         esac
       fi
 
-      if [ "$_rec_type" = "DIR_MIRROR" ]; then
+      if is_mirror_mount_type "$_rec_type"; then
         umount_under_prefix "$_rec_dst"
-        is_target_mounted "$_rec_dst" && umount_one "$_rec_dst"
-        log_verbose "[UNMOUNT_MIRROR] $_rec_mod -> $_rec_dst (tearing down previous mirror)"
+        if is_target_mounted "$_rec_dst"; then
+          if umount_one "$_rec_dst"; then
+            log_verbose "[UNMOUNT_MIRROR] $_rec_mod -> $_rec_dst (tearing down previous $_rec_type)"
+          else
+            echo "$_rec_mod|$_rec_dst|$_rec_src|$_rec_type" >> "$_tmp_list"
+            MIRROR_TEARDOWN_OK=0
+            log_msg "[WARN_MIRROR] Failed to tear down $_rec_dst; preserving ledger entry"
+          fi
+        else
+          log_verbose "[UNMOUNT_MIRROR] $_rec_mod -> $_rec_dst (tearing down previous $_rec_type)"
+        fi
+        detach_target_from_live_namespaces "$_rec_dst"
       else
-        _src_ok=1
-        [ -n "$_rec_src" ] && [ ! -f "$_rec_src" ] && _src_ok=0
-        if [ "$_src_ok" = "1" ] && module_is_eligible "$_rec_mod"; then
-          is_target_mounted "$_rec_dst" && echo "$_rec_mod|$_rec_dst|$_rec_src|FILE_BIND" >> "$_tmp_list"
-        elif is_target_mounted "$_rec_dst"; then
+        if is_target_mounted "$_rec_dst"; then
           umount_one "$_rec_dst"
-          log_msg "[UNMOUNT] $_rec_mod -> $_rec_dst (stale/disabled module)"
+          detach_target_from_live_namespaces "$_rec_dst"
+          if is_target_mounted "$_rec_dst"; then
+            echo "$_rec_mod|$_rec_dst|$_rec_src|FILE_BIND" >> "$_tmp_list"
+          else
+            log_verbose "[UNMOUNT] $_rec_mod -> $_rec_dst (reconciling FILE_BIND)"
+          fi
+        else
+          detach_target_from_live_namespaces "$_rec_dst"
         fi
       fi
-    done < "$ACTIVE_MOUNTS"
-    mv "$_tmp_list" "$ACTIVE_MOUNTS"
-    sync_ledgers
+    done < "$_rev_list"
+    rm -f "$_rev_list" 2>/dev/null
+    if mv "$_tmp_list" "$ACTIVE_MOUNTS" 2>/dev/null; then
+      sync_ledgers
+    else
+      MIRROR_TEARDOWN_OK=0
+      log_msg "[WARN_MIRROR] Failed to persist reconciled mount ledger"
+    fi
   fi
 
   list_active_mirror_targets | while IFS= read -r _m_tgt; do
     [ -n "$_m_tgt" ] || continue
     umount_under_prefix "$_m_tgt"
     umount_one "$_m_tgt"
+    detach_target_from_live_namespaces "$_m_tgt"
   done
 
   umount_under_prefix "$MIRROR_ROOT"
@@ -608,7 +865,6 @@ teardown_and_reconcile_mounts() {
   else
     rm -rf "$MIRROR_ROOT/merged" 2>/dev/null
     mkdir -p "$MIRROR_ROOT/merged"
-    MIRROR_TEARDOWN_OK=1
   fi
 }
 
@@ -653,13 +909,42 @@ module_replaces_dir_with_nondir() {
     case "$_chk_dir" in
       "$_t_dst"/*)
         _m_p="$_t_src/${_chk_dir#$_t_dst/}"
-        if [ -L "$_m_p" ] || [ -f "$_m_p" ]; then
+        if [ -L "$_m_p" ] || [ -f "$_m_p" ] || [ -c "$_m_p" ]; then
           return 0
         fi
         ;;
     esac
   done < "$ELIGIBLE_TREES"
   return 1
+}
+
+is_opaque_dir() {
+  _chk_op="$1"
+  [ -s "$OPAQUE_DIRS" ] || return 1
+  while IFS= read -r _op_d; do
+    [ -n "$_op_d" ] || continue
+    case "$_chk_op" in
+      "$_op_d"|"$_op_d"/*) return 0 ;;
+    esac
+  done < "$OPAQUE_DIRS"
+  return 1
+}
+
+is_strictly_under_opaque_dir() {
+  _chk_op="$1"
+  [ -s "$OPAQUE_DIRS" ] || return 1
+  while IFS= read -r _op_d; do
+    [ -n "$_op_d" ] || continue
+    case "$_chk_op" in
+      "$_op_d"/*) return 0 ;;
+    esac
+  done < "$OPAQUE_DIRS"
+  return 1
+}
+
+get_claimed_owner() {
+  [ -s "$CLAIMED_PATHS" ] || return 1
+  awk -F'|' -v p="$1" '$1 == p { print $2; exit }' "$CLAIMED_PATHS" 2>/dev/null
 }
 
 is_under_mirrored_dir() {
@@ -677,15 +962,43 @@ is_under_mirrored_dir() {
 teardown_and_reconcile_mounts
 
 : > "$ELIGIBLE_TREES"
+: > "$ORDERED_MODS"
 : > "$CAND_ANCS"
 : > "$FINAL_ANCS"
 : > "$MIRRORED_ANCS"
+: > "$CONFLICTS_FILE"
+
+# Build deterministic module evaluation order (manual: modules.txt priority first; auto: sorted IDs)
+if [ "$MOUNT_MODE" = "manual" ] && [ -r "$CONF_DIR/modules.txt" ]; then
+  while IFS= read -r _w_id || [ -n "$_w_id" ]; do
+    _w_id=$(printf '%s' "$_w_id" | tr -d ' \t\r')
+    case "$_w_id" in ''|\#*) continue ;; esac
+    if [ -d "$MODULES_DIR/$_w_id" ] && ! grep -Fxq -- "$_w_id" "$ORDERED_MODS" 2>/dev/null; then
+      printf '%s\n' "$_w_id" >> "$ORDERED_MODS"
+    fi
+  done < "$CONF_DIR/modules.txt"
+fi
+
+for _m_dir in "$MODULES_DIR"/*; do
+  [ -d "$_m_dir" ] || continue
+  _m_id=$(basename "$_m_dir")
+  if ! grep -Fxq -- "$_m_id" "$ORDERED_MODS" 2>/dev/null; then
+    printf '%s\n' "$_m_id" >> "$ORDERED_MODS"
+  fi
+done
+
+# Sort auto-mode IDs explicitly instead of relying on shell glob locale/order.
+if [ "$MOUNT_MODE" = "auto" ]; then
+  sort -u "$ORDERED_MODS" > "$CONF_DIR/.mirror_ordered_mods.sorted.tmp" 2>/dev/null
+  mv -f "$CONF_DIR/.mirror_ordered_mods.sorted.tmp" "$ORDERED_MODS" 2>/dev/null
+fi
 
 # Collect eligible modules and partition trees (with SAR cross-partition symlink routing)
-for mod in "$MODULES_DIR"/*; do
-  [ -d "$mod" ] || continue
-  mod_id=$(basename "$mod")
+while IFS= read -r mod_id; do
+  [ -n "$mod_id" ] || continue
   [ "$mod_id" = "unimount" ] && continue
+  mod="$MODULES_DIR/$mod_id"
+  [ -d "$mod" ] || continue
 
   if [ -f "$mod/disable" ] || [ -f "$mod/remove" ] || [ -f "$mod/skip_mount" ] || [ -f "$mod/skip_unimount" ]; then
     log_verbose "[SKIP] $mod_id (disabled or skip flag present)"
@@ -715,18 +1028,68 @@ for mod in "$MODULES_DIR"/*; do
   if [ "$has_overlay" = "0" ] && [ "$SKIP_ZYGISK_ONLY" = "1" ]; then
     log_verbose "[INFO] $mod_id: Zygisk / service-only module (no partition overlay)"
   fi
-done
+done < "$ORDERED_MODS"
 
 # Pass 1: Minimal-ancestor directory mirror discovery and multi-module composition
 discover_mirror_candidates() {
   [ -s "$ELIGIBLE_TREES" ] || return 0
   while IFS='|' read -r _t_mod _t_src _t_dst; do
     [ -d "$_t_src" ] || continue
-    find "$_t_src" \( -type f -o -type l -o -type d \) 2>/dev/null | while IFS= read -r _entry; do
+    find "$_t_src" \( -type f -o -type l -o -type d -o -type c \) 2>/dev/null | while IFS= read -r _entry; do
       [ "$_entry" = "$_t_src" ] && continue
       _rel="${_entry#$_t_src/}"
       is_routed_sar_subpath "$_t_dst" "$_rel" && continue
       _dst_path="$_t_dst/$_rel"
+      _bname=$(basename "$_entry")
+
+      if [ "$_bname" = ".replace" ]; then
+        _rep_dir=$(dirname "$_dst_path")
+        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_rep_dir"; then
+          log_msg "[BLOCKED] $_t_mod -> $_rep_dir (critical system path protected)"
+          continue
+        fi
+        if [ "$EFFECTIVE_BACKEND" = "file_bind_only" ]; then
+          log_msg "[SKIP_NEW] $_t_mod -> $_rep_dir/.replace (backend=$EFFECTIVE_BACKEND)"
+          continue
+        fi
+        if [ -d "$_rep_dir" ] && [ ! -L "$_rep_dir" ]; then
+          _anc="$_rep_dir"
+        else
+          _anc=$(find_deepest_ancestor "$_rep_dir")
+        fi
+        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_anc"; then
+          log_msg "[BLOCKED] $_t_mod -> $_anc (critical system path protected)"
+          continue
+        fi
+        if is_protected_container "$_anc" || has_child_submounts "$_anc"; then
+          log_msg "[BLOCKED_MIRROR] $_t_mod -> $_anc (active child sub-mount or protected container)"
+          continue
+        fi
+        echo "$_anc" >> "$CAND_ANCS"
+        continue
+      fi
+
+      if [ -c "$_entry" ]; then
+        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_dst_path"; then
+          log_msg "[BLOCKED] $_t_mod -> $_dst_path (critical system path protected)"
+          continue
+        fi
+        if [ "$EFFECTIVE_BACKEND" = "file_bind_only" ]; then
+          log_msg "[SKIP_NEW] $_t_mod -> $_dst_path (whiteout skipped under backend=$EFFECTIVE_BACKEND)"
+          continue
+        fi
+        _anc=$(find_deepest_ancestor "$_dst_path")
+        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_anc"; then
+          log_msg "[BLOCKED] $_t_mod -> $_anc (critical system path protected)"
+          continue
+        fi
+        if is_protected_container "$_anc" || has_child_submounts "$_anc"; then
+          log_msg "[BLOCKED_MIRROR] $_t_mod -> $_anc (active child sub-mount or protected container)"
+          continue
+        fi
+        echo "$_anc" >> "$CAND_ANCS"
+        continue
+      fi
 
       if [ -d "$_entry" ] && [ ! -L "$_entry" ]; then
         [ -d "$_dst_path" ] && [ ! -L "$_dst_path" ] && continue
@@ -742,8 +1105,8 @@ discover_mirror_candidates() {
         continue
       fi
 
-      if [ "$DIR_MIRROR_INJECT" != "1" ]; then
-        log_msg "[SKIP_NEW] $_t_mod -> $_dst_path (DIR_MIRROR_INJECT=0)"
+      if [ "$EFFECTIVE_BACKEND" = "file_bind_only" ]; then
+        log_msg "[SKIP_NEW] $_t_mod -> $_dst_path (backend=$EFFECTIVE_BACKEND)"
         continue
       fi
 
@@ -784,15 +1147,128 @@ prune_nested_ancestors() {
   done
 }
 
+try_mount_overlayfs_anc() {
+  _ov_anc="$1"
+  _ov_anc_ctx="$2"
+  grep -Eq '(^|[[:space:]])overlay$' /proc/filesystems 2>/dev/null || return 1
+  case "$_ov_anc" in *:*) return 1 ;; esac
+
+  _ov_lowers=""
+  _ov_mods=""
+  _ov_claimed="$CONF_DIR/.ov_claimed.tmp"
+  _ov_conflicts="$CONF_DIR/.ov_conflicts.tmp"
+  _ov_dirs="$CONF_DIR/.ov_dirs.tmp"
+  _ov_files="$CONF_DIR/.ov_files.tmp"
+  : > "$_ov_claimed"
+  : > "$_ov_conflicts"
+
+  while IFS='|' read -r _t_mod _t_src _t_dst; do
+    [ -n "$_t_src" ] && [ -n "$_t_dst" ] || continue
+    case "$_ov_anc" in
+      "$_t_dst"/*)
+        _mod_anc_src="$_t_src/${_ov_anc#$_t_dst/}"
+        [ -d "$_mod_anc_src" ] && [ ! -L "$_mod_anc_src" ] || continue
+        case "$_mod_anc_src" in *:*) rm -f "$_ov_claimed" "$_ov_conflicts" "$_ov_dirs" "$_ov_files" 2>/dev/null; return 1 ;; esac
+
+        find "$_mod_anc_src" -type d 2>/dev/null > "$_ov_dirs"
+        while IFS= read -r _sd; do
+          [ -n "$_sd" ] || continue
+          if [ "$_sd" = "$_mod_anc_src" ]; then
+            _dd="$_ov_anc"
+          else
+            _dd="$_ov_anc/${_sd#$_mod_anc_src/}"
+          fi
+          if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_dd"; then
+            rm -f "$_ov_claimed" "$_ov_conflicts" "$_ov_dirs" "$_ov_files" 2>/dev/null
+            return 1
+          fi
+          if [ -d "$_dd" ] && [ ! -L "$_dd" ]; then
+            clone_posix_attrs "$_dd" "$_sd"
+          else
+            chmod 0755 "$_sd" 2>/dev/null
+            chown 0:0 "$_sd" 2>/dev/null
+          fi
+          _wctx=$(resolve_target_selinux_ctx "$_dd" "$_sd" "$_ov_anc_ctx")
+          if ! apply_selinux_ctx "$_sd" "$_wctx"; then
+            rm -f "$_ov_claimed" "$_ov_conflicts" "$_ov_dirs" "$_ov_files" 2>/dev/null
+            return 1
+          fi
+        done < "$_ov_dirs"
+
+        find "$_mod_anc_src" \( -type f -o -type l \) 2>/dev/null > "$_ov_files"
+        while IFS= read -r _sf; do
+          [ -n "$_sf" ] || continue
+          _df="$_ov_anc/${_sf#$_mod_anc_src/}"
+          if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_df"; then
+            rm -f "$_ov_claimed" "$_ov_conflicts" "$_ov_dirs" "$_ov_files" 2>/dev/null
+            return 1
+          fi
+          if [ -L "$_sf" ]; then
+            chown -h 0:0 "$_sf" 2>/dev/null || true
+          else
+            apply_module_file_posix_attrs "$_sf" "$_df" "$_sf"
+          fi
+          _wctx=$(resolve_target_selinux_ctx "$_df" "$_sf" "$_ov_anc_ctx")
+          if ! apply_selinux_ctx "$_sf" "$_wctx"; then
+            rm -f "$_ov_claimed" "$_ov_conflicts" "$_ov_dirs" "$_ov_files" 2>/dev/null
+            return 1
+          fi
+          _win=$(awk -F'|' -v p="$_df" '$1 == p { print $2; exit }' "$_ov_claimed" 2>/dev/null)
+          if [ -n "$_win" ]; then
+            if [ "$_win" != "$_t_mod" ]; then
+              printf '%s|%s|%s|OVERLAYFS\n' "$_df" "$_win" "$_t_mod" >> "$_ov_conflicts"
+            fi
+          else
+            printf '%s|%s\n' "$_df" "$_t_mod" >> "$_ov_claimed"
+          fi
+        done < "$_ov_files"
+
+        _ov_lowers="${_ov_lowers:+$_ov_lowers:}$_mod_anc_src"
+        case ",$_ov_mods," in
+          *,"$_t_mod",*) ;;
+          *) _ov_mods="${_ov_mods:+$_ov_mods,}$_t_mod" ;;
+        esac
+        ;;
+    esac
+  done < "$ELIGIBLE_TREES"
+
+  rm -f "$_ov_claimed" "$_ov_dirs" "$_ov_files" 2>/dev/null
+  [ -n "$_ov_lowers" ] || { rm -f "$_ov_conflicts" 2>/dev/null; return 1; }
+
+  _full_lowers="${_ov_lowers}:${_ov_anc}"
+  if mount -t overlay overlay -o "ro,lowerdir=$_full_lowers" "$_ov_anc" 2>>"$LOG_FILE"; then
+    if [ -s "$_ov_conflicts" ]; then
+      while IFS='|' read -r _c_path _c_win _c_lose _c_type; do
+        [ -n "$_c_path" ] || continue
+        log_msg "[CONFLICT] $_c_lose -> $_c_path (shadowed by $_c_win in $_c_type)"
+        printf '%s|%s|%s|%s\n' "$_c_path" "$_c_win" "$_c_lose" "$_c_type" >> "$CONFLICTS_FILE"
+      done < "$_ov_conflicts"
+    fi
+    rm -f "$_ov_conflicts" 2>/dev/null
+    echo "$_ov_mods|$_ov_anc|overlay:$_full_lowers|OVERLAYFS" >> "$ACTIVE_MOUNTS"
+    echo "$_ov_anc" >> "$MIRRORED_ANCS"
+    log_msg "[OVERLAY_MOUNT] $_ov_mods -> $_ov_anc (OVERLAYFS ro)"
+    return 0
+  fi
+
+  rm -f "$_ov_conflicts" 2>/dev/null
+  return 1
+}
+
 build_and_mount_mirror_anc() {
   _anc="$1"
   _mirror_anc="$MIRROR_ROOT/merged$_anc"
 
   unmount_file_binds_under_anc "$_anc"
 
-  # 1. Identify existing subdirectories under $_anc touched by any eligible module
+  # 1. Identify existing subdirectories, .replace opaque dirs, and character whiteouts under $_anc
   : > "$TOUCHED_DIRS.raw"
+  : > "$OPAQUE_DIRS.raw"
+  : > "$OPAQUE_DIRS"
+  : > "$WHITEOUT_PATHS"
+  : > "$CLAIMED_PATHS"
   echo "$_anc" >> "$TOUCHED_DIRS.raw"
+  _has_whiteout_or_opaque=0
 
   while IFS='|' read -r _t_mod _t_src _t_dst; do
     [ -n "$_t_src" ] && [ -n "$_t_dst" ] || continue
@@ -800,11 +1276,21 @@ build_and_mount_mirror_anc() {
       "$_t_dst"/*)
         _mod_anc_src="$_t_src/${_anc#$_t_dst/}"
         if [ -d "$_mod_anc_src" ] && [ ! -L "$_mod_anc_src" ]; then
+          if [ -f "$_mod_anc_src/.replace" ]; then
+            echo "$_anc" >> "$OPAQUE_DIRS.raw"
+            _has_whiteout_or_opaque=1
+          fi
+          _c_found=$(find "$_mod_anc_src" -type c 2>/dev/null | head -n 1)
+          [ -n "$_c_found" ] && _has_whiteout_or_opaque=1
+
           find "$_mod_anc_src" -type d 2>/dev/null | while IFS= read -r _md; do
             [ "$_md" = "$_mod_anc_src" ] && continue
             _cand_orig_dir="$_anc/${_md#$_mod_anc_src/}"
             if [ -d "$_cand_orig_dir" ] && [ ! -L "$_cand_orig_dir" ]; then
               echo "$_cand_orig_dir" >> "$TOUCHED_DIRS.raw"
+            fi
+            if [ -f "$_md/.replace" ]; then
+              echo "$_cand_orig_dir" >> "$OPAQUE_DIRS.raw"
             fi
           done
         fi
@@ -812,22 +1298,65 @@ build_and_mount_mirror_anc() {
     esac
   done < "$ELIGIBLE_TREES"
 
+  if [ -s "$OPAQUE_DIRS.raw" ]; then
+    _has_whiteout_or_opaque=1
+    awk '{ print length($0) "\t" $0 }' "$OPAQUE_DIRS.raw" | sort -n | cut -f2- | awk '!seen[$0]++' > "$OPAQUE_DIRS"
+  fi
+  rm -f "$OPAQUE_DIRS.raw" 2>/dev/null
+
   awk '{ print length($0) "\t" $0 }' "$TOUCHED_DIRS.raw" | sort -n | cut -f2- | awk '!seen[$0]++' > "$TOUCHED_DIRS"
   rm -f "$TOUCHED_DIRS.raw" 2>/dev/null
 
-  # 2. Populate composite mirror from stock $_anc (bind-mounting untouched sibling dirs read-only)
+  _anc_ctx=$(get_selinux_ctx "$_anc")
+
+  # Optional Kernel OverlayFS backend (read-only multi-lowerdir; auto-falls back to mirror_bind on whiteout/.replace or kernel rejection)
+  if [ "$EFFECTIVE_BACKEND" = "overlayfs" ]; then
+    if [ "$_has_whiteout_or_opaque" = "0" ] && try_mount_overlayfs_anc "$_anc" "$_anc_ctx"; then
+      return 0
+    fi
+    log_msg "[FALLBACK_MIRROR] $_anc (overlayfs unavailable/rejected or whiteout present; falling back to mirror_bind)"
+  fi
+
+  # Optional Tmpfs RAM mirror backend (auto-falls back to disk mirror_bind if mount or SELinux chcon is rejected)
+  _use_tmpfs_mirror=0
+  _mount_record_type="DIR_MIRROR"
+  if [ "$EFFECTIVE_BACKEND" = "tmpfs_bind" ]; then
+    mkdir -p "$_mirror_anc"
+    if mount -t tmpfs -o mode=0755 tmpfs "$_mirror_anc" 2>>"$LOG_FILE"; then
+      clone_posix_attrs "$_anc" "$_mirror_anc"
+      if apply_selinux_ctx "$_mirror_anc" "$_anc_ctx"; then
+        _use_tmpfs_mirror=1
+        _mount_record_type="TMPFS_MIRROR"
+      else
+        umount_one "$_mirror_anc"
+        log_msg "[FALLBACK_MIRROR] $_anc (tmpfs SELinux label rejected; falling back to disk mirror_bind)"
+      fi
+    else
+      log_msg "[FALLBACK_MIRROR] $_anc (tmpfs mount rejected; falling back to disk mirror_bind)"
+    fi
+  fi
+
+  # 2. Populate composite mirror from stock $_anc (bind-mounting untouched sibling dirs and large/tmpfs files read-only)
   : > "$INNER_BINDS"
   _stage_ok=1
-  _anc_ctx=$(get_selinux_ctx "$_anc")
 
   while IFS= read -r _orig_dir; do
     [ -n "$_orig_dir" ] || continue
+    if is_strictly_under_opaque_dir "$_orig_dir"; then
+      continue
+    fi
+
     _m_dir="$MIRROR_ROOT/merged$_orig_dir"
     mkdir -p "$_m_dir"
     clone_posix_attrs "$_orig_dir" "$_m_dir"
     if ! apply_selinux_ctx "$_m_dir" "$(get_selinux_ctx "$_orig_dir")"; then
       _stage_ok=0
       break
+    fi
+
+    if is_opaque_dir "$_orig_dir"; then
+      log_msg "[OPAQUE_DIR] $_orig_dir (.replace active; stock entries omitted)"
+      continue
     fi
 
     for _item in "$_orig_dir"/* "$_orig_dir"/.[!.]* "$_orig_dir"/..?*; do
@@ -862,14 +1391,39 @@ build_and_mount_mirror_anc() {
           fi
         fi
       elif [ -f "$_item" ]; then
-        if ! cp -pf "$_item" "$_m_item" 2>/dev/null && ! cp -f "$_item" "$_m_item" 2>/dev/null; then
-          _stage_ok=0
-          break
-        fi
-        clone_posix_attrs "$_item" "$_m_item"
-        if ! apply_selinux_ctx "$_m_item" "$(get_selinux_ctx "$_item")"; then
-          _stage_ok=0
-          break
+        _fsize=$(get_file_size "$_item")
+        _item_ctx=$(get_selinux_ctx "$_item")
+        if [ "$_use_tmpfs_mirror" = "1" ] || [ "${_fsize:-0}" -gt "$LARGE_FILE_BYTES" ]; then
+          : > "$_m_item" 2>/dev/null
+          clone_posix_attrs "$_item" "$_m_item"
+          if ! apply_selinux_ctx "$_m_item" "$_item_ctx"; then
+            _stage_ok=0
+            break
+          fi
+          if mount -o bind "$_item" "$_m_item" 2>>"$LOG_FILE"; then
+            mount -o remount,ro,bind "$_m_item" 2>/dev/null || true
+            echo "$_m_item" >> "$INNER_BINDS"
+          else
+            if ! cp -pf "$_item" "$_m_item" 2>/dev/null && ! cp -f "$_item" "$_m_item" 2>/dev/null; then
+              _stage_ok=0
+              break
+            fi
+            clone_posix_attrs "$_item" "$_m_item"
+            if ! apply_selinux_ctx "$_m_item" "$_item_ctx"; then
+              _stage_ok=0
+              break
+            fi
+          fi
+        else
+          if ! cp -pf "$_item" "$_m_item" 2>/dev/null && ! cp -f "$_item" "$_m_item" 2>/dev/null; then
+            _stage_ok=0
+            break
+          fi
+          clone_posix_attrs "$_item" "$_m_item"
+          if ! apply_selinux_ctx "$_m_item" "$_item_ctx"; then
+            _stage_ok=0
+            break
+          fi
         fi
       fi
     done
@@ -882,7 +1436,7 @@ build_and_mount_mirror_anc() {
     return 1
   fi
 
-  # 3. Overlay all eligible modules targeting $_anc/* into the composite mirror
+  # 3. Overlay all eligible modules targeting $_anc/* in priority order (first-wins with conflict & whiteout support)
   _mods_for_anc=""
   _mod_dirs_tmp="$CONF_DIR/.mirror_mod_dirs.tmp"
   _mod_files_tmp="$CONF_DIR/.mirror_mod_files.tmp"
@@ -894,6 +1448,7 @@ build_and_mount_mirror_anc() {
         _mod_anc_src="$_t_src/${_anc#$_t_dst/}"
         [ -d "$_mod_anc_src" ] && [ ! -L "$_mod_anc_src" ] || continue
         _mod_contributed=0
+        [ -f "$_mod_anc_src/.replace" ] && _mod_contributed=1
 
         find "$_mod_anc_src" -type d 2>/dev/null | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- > "$_mod_dirs_tmp"
         while IFS= read -r _src_d; do
@@ -907,6 +1462,7 @@ build_and_mount_mirror_anc() {
           fi
 
           if [ -L "$_m_d" ] || [ -f "$_m_d" ]; then
+            is_target_mounted "$_m_d" && umount_one "$_m_d"
             rm -f "$_m_d" 2>/dev/null
           fi
           mkdir -p "$_m_d"
@@ -928,9 +1484,17 @@ build_and_mount_mirror_anc() {
 
         [ "$_stage_ok" = "1" ] || break
 
-        find "$_mod_anc_src" \( -type f -o -type l \) 2>/dev/null > "$_mod_files_tmp"
+        find "$_mod_anc_src" \( -type f -o -type l -o -type c \) 2>/dev/null > "$_mod_files_tmp"
         while IFS= read -r _src_f; do
           [ -n "$_src_f" ] || continue
+          if [ "$(basename "$_src_f")" = ".replace" ]; then
+            _mod_contributed=1
+            continue
+          fi
+
+          _rel_f="${_src_f#$_t_src/}"
+          is_routed_sar_subpath "$_t_dst" "$_rel_f" && continue
+
           _dst_f="$_anc/${_src_f#$_mod_anc_src/}"
           _m_f="$MIRROR_ROOT/merged$_dst_f"
 
@@ -939,8 +1503,36 @@ build_and_mount_mirror_anc() {
             continue
           fi
 
+          _winner_mod=$(get_claimed_owner "$_dst_f")
+          if [ -n "$_winner_mod" ]; then
+            if [ "$_winner_mod" != "$_t_mod" ]; then
+              log_msg "[CONFLICT] $_t_mod -> $_dst_f (shadowed by $_winner_mod in $_mount_record_type)"
+              printf '%s|%s|%s|%s\n' "$_dst_f" "$_winner_mod" "$_t_mod" "$_mount_record_type" >> "$CONFLICTS_FILE"
+            fi
+            continue
+          fi
+          printf '%s|%s\n' "$_dst_f" "$_t_mod" >> "$CLAIMED_PATHS"
+
+          if [ -c "$_src_f" ]; then
+            printf '%s|%s\n' "$_dst_f" "$_t_mod" >> "$WHITEOUT_PATHS"
+            if is_target_mounted "$_m_f"; then
+              umount_one "$_m_f"
+            fi
+            umount_under_prefix "$_m_f"
+            rm -rf "$_m_f" 2>/dev/null
+            _mod_contributed=1
+            log_msg "[WHITEOUT] $_t_mod -> $_dst_f (stock entry hidden)"
+            continue
+          fi
+
           mkdir -p "$(dirname "$_m_f")"
+          if is_target_mounted "$_m_f"; then
+            umount_one "$_m_f"
+          fi
+          umount_under_prefix "$_m_f"
           rm -rf "$_m_f" 2>/dev/null
+
+          _want_ctx=$(resolve_target_selinux_ctx "$_dst_f" "$_src_f" "$_anc_ctx")
 
           if [ -L "$_src_f" ]; then
             if ! cp -P "$_src_f" "$_m_f" 2>/dev/null && ! ln -s "$(readlink "$_src_f")" "$_m_f" 2>/dev/null; then
@@ -948,39 +1540,49 @@ build_and_mount_mirror_anc() {
               break
             fi
             chown -h 0:0 "$_m_f" 2>/dev/null || true
-          else
-            if ! cp -f "$_src_f" "$_m_f" 2>/dev/null; then
+            if ! apply_selinux_ctx "$_m_f" "$_want_ctx"; then
               _stage_ok=0
               break
             fi
-            if [ -f "$_dst_f" ] && [ ! -L "$_dst_f" ]; then
-              clone_posix_attrs "$_dst_f" "$_m_f"
-            else
-              case "$_dst_f" in
-                */bin/*|*/xbin/*)
-                  chmod 0755 "$_m_f" 2>/dev/null
-                  chown 0:2000 "$_m_f" 2>/dev/null
-                  ;;
-                *)
-                  if [ -x "$_src_f" ]; then
-                    chmod 0755 "$_m_f" 2>/dev/null
-                  else
-                    chmod 0644 "$_m_f" 2>/dev/null
+            _mod_contributed=1
+            log_verbose "[MIRROR_STAGE] $_t_mod -> $_dst_f (symlink, ctx: ${_want_ctx:-default})"
+          else
+            _msize=$(get_file_size "$_src_f")
+            _bound_stub=0
+            if [ "$_use_tmpfs_mirror" = "1" ] || [ "${_msize:-0}" -gt "$LARGE_FILE_BYTES" ]; then
+              apply_module_file_posix_attrs "$_src_f" "$_dst_f" "$_src_f"
+              if apply_selinux_ctx "$_src_f" "$_want_ctx"; then
+                : > "$_m_f" 2>/dev/null
+                apply_module_file_posix_attrs "$_src_f" "$_dst_f" "$_m_f"
+                if apply_selinux_ctx "$_m_f" "$_want_ctx"; then
+                  if mount -o bind "$_src_f" "$_m_f" 2>>"$LOG_FILE"; then
+                    mount -o remount,ro,bind "$_m_f" 2>/dev/null || true
+                    echo "$_m_f" >> "$INNER_BINDS"
+                    _bound_stub=1
                   fi
-                  chown 0:0 "$_m_f" 2>/dev/null
-                  ;;
-              esac
+                fi
+              fi
+            fi
+
+            if [ "$_bound_stub" != "1" ]; then
+              if ! cp -f "$_src_f" "$_m_f" 2>/dev/null; then
+                _stage_ok=0
+                break
+              fi
+              apply_module_file_posix_attrs "$_src_f" "$_dst_f" "$_m_f"
+              if ! apply_selinux_ctx "$_m_f" "$_want_ctx"; then
+                _stage_ok=0
+                break
+              fi
+            fi
+
+            _mod_contributed=1
+            if [ "$_bound_stub" = "1" ]; then
+              log_verbose "[MIRROR_STAGE] $_t_mod -> $_dst_f (stub-bind, ctx: ${_want_ctx:-default})"
+            else
+              log_verbose "[MIRROR_STAGE] $_t_mod -> $_dst_f (copy, ctx: ${_want_ctx:-default})"
             fi
           fi
-
-          _want_ctx=$(resolve_target_selinux_ctx "$_dst_f" "$_src_f" "$_anc_ctx")
-          if ! apply_selinux_ctx "$_m_f" "$_want_ctx"; then
-            _stage_ok=0
-            break
-          fi
-
-          _mod_contributed=1
-          log_verbose "[MIRROR_STAGE] $_t_mod -> $_dst_f (ctx: ${_want_ctx:-default})"
         done < "$_mod_files_tmp"
 
         [ "$_stage_ok" = "1" ] || break
@@ -1002,12 +1604,39 @@ build_and_mount_mirror_anc() {
     return 1
   fi
 
-  # 4. Bind-mount the completed composite mirror onto $_anc
-  if mount -o bind "$_mirror_anc" "$_anc" 2>>"$LOG_FILE"; then
+  # 4. Recursively bind-mount the completed composite mirror onto $_anc and verify all inner child binds
+  if mount -o rbind "$_mirror_anc" "$_anc" 2>/dev/null || mount --rbind "$_mirror_anc" "$_anc" 2>/dev/null || mount -o bind "$_mirror_anc" "$_anc" 2>>"$LOG_FILE"; then
+    _inner_ok=1
+    if [ -s "$INNER_BINDS" ]; then
+      while IFS= read -r _m_inner; do
+        [ -n "$_m_inner" ] || continue
+        is_target_mounted "$_m_inner" || continue
+        _dst_inner="${_m_inner#$MIRROR_ROOT/merged}"
+        [ -n "$_dst_inner" ] && [ "$_dst_inner" != "$_m_inner" ] || continue
+        if ! is_target_mounted "$_dst_inner"; then
+          mount -o bind "$_m_inner" "$_dst_inner" 2>>"$LOG_FILE" || true
+        fi
+        if is_target_mounted "$_dst_inner"; then
+          mount -o remount,ro,bind "$_dst_inner" 2>/dev/null || true
+        else
+          log_msg "[WARN_MIRROR] Failed to attach child mount $_dst_inner; rolling back $_anc"
+          _inner_ok=0
+          break
+        fi
+      done < "$INNER_BINDS"
+    fi
+
+    if [ "$_inner_ok" != "1" ]; then
+      umount_under_prefix "$_anc"
+      is_target_mounted "$_anc" && umount_one "$_anc"
+      rollback_mirror_anc "$_anc"
+      return 1
+    fi
+
     mount -o remount,ro,bind "$_anc" 2>/dev/null || true
-    echo "$_mods_for_anc|$_anc|$_mirror_anc|DIR_MIRROR" >> "$ACTIVE_MOUNTS"
+    echo "$_mods_for_anc|$_anc|$_mirror_anc|$_mount_record_type" >> "$ACTIVE_MOUNTS"
     echo "$_anc" >> "$MIRRORED_ANCS"
-    log_msg "[MIRROR_MOUNT] $_mods_for_anc -> $_anc (ctx: ${_anc_ctx:-default})"
+    log_msg "[MIRROR_MOUNT] $_mods_for_anc -> $_anc ($_mount_record_type, ctx: ${_anc_ctx:-default})"
     return 0
   fi
 
@@ -1017,7 +1646,7 @@ build_and_mount_mirror_anc() {
 
 if [ "$MIRROR_TEARDOWN_OK" = "1" ]; then
   discover_mirror_candidates
-  if [ "$DIR_MIRROR_INJECT" = "1" ] && [ -s "$CAND_ANCS" ]; then
+  if [ "$EFFECTIVE_BACKEND" != "file_bind_only" ] && [ -s "$CAND_ANCS" ]; then
     prune_nested_ancestors
     while IFS= read -r _plan_anc; do
       [ -n "$_plan_anc" ] || continue
@@ -1036,6 +1665,7 @@ mount_tree() {
 
   find "$_src_base" -type f 2>/dev/null | while IFS= read -r src_file; do
     [ -L "$src_file" ] && continue
+    [ "$(basename "$src_file")" = ".replace" ] && continue
     rel_path="${src_file#$_src_base/}"
     is_routed_sar_subpath "$_dst_base" "$rel_path" && continue
     dst_file="$_dst_base/$rel_path"
@@ -1049,7 +1679,16 @@ mount_tree() {
     fi
 
     if is_target_mounted "$dst_file"; then
-      log_verbose "[SKIP_DUP] $_mod_id -> $dst_file (already mounted)"
+      _winner_mod=""
+      if [ -s "$ACTIVE_MOUNTS" ]; then
+        _winner_mod=$(awk -F'|' -v tgt="$dst_file" '$2 == tgt { print $1; exit }' "$ACTIVE_MOUNTS" 2>/dev/null)
+      fi
+      if [ -n "$_winner_mod" ] && [ "$_winner_mod" != "$_mod_id" ]; then
+        log_msg "[CONFLICT] $_mod_id -> $dst_file (shadowed by $_winner_mod in FILE_BIND)"
+        printf '%s|%s|%s|FILE_BIND\n' "$dst_file" "$_winner_mod" "$_mod_id" >> "$CONFLICTS_FILE"
+      else
+        log_verbose "[SKIP_DUP] $_mod_id -> $dst_file (already mounted)"
+      fi
       continue
     fi
 
@@ -1074,16 +1713,98 @@ if [ -s "$ELIGIBLE_TREES" ]; then
   done < "$ELIGIBLE_TREES"
 fi
 
+# Propagate active mounts into live zygote / system_server namespaces if isolated from PID 1 on late-load root
+propagate_to_live_namespaces() {
+  [ "$BOOT_COMPLETED" = "1" ] && [ -s "$ACTIVE_MOUNTS" ] || return 0
+  command -v nsenter >/dev/null 2>&1 || return 0
+  _init_ns=$(readlink /proc/1/ns/mnt 2>/dev/null || echo "")
+  _seen_ns="|${_init_ns}|"
+
+  for _pname in zygote64 zygote system_server; do
+    for _pid in $(pidof "$_pname" 2>/dev/null); do
+      [ -r "/proc/$_pid/ns/mnt" ] || continue
+      _p_ns=$(readlink "/proc/$_pid/ns/mnt" 2>/dev/null || echo "")
+      [ -n "$_p_ns" ] || continue
+      case "$_seen_ns" in *"|$_p_ns|"*) continue ;; esac
+      _seen_ns="${_seen_ns}${_p_ns}|"
+
+      _synced_count=0
+      while IFS='|' read -r _a_mod _a_dst _a_src _a_type; do
+        [ -n "$_a_dst" ] && [ -n "$_a_src" ] || continue
+        if ! is_target_mounted_in_pid "$_pid" "$_a_dst"; then
+          case "$_a_type" in
+            OVERLAYFS)
+              _ov_l="${_a_src#overlay:}"
+              nsenter -t "$_pid" -m -- mount -t overlay overlay -o "ro,lowerdir=$_ov_l" "$_a_dst" 2>/dev/null || true
+              ;;
+            DIR_MIRROR|TMPFS_MIRROR)
+              nsenter -t "$_pid" -m -- mount -o rbind "$_a_src" "$_a_dst" 2>/dev/null || \
+                nsenter -t "$_pid" -m -- mount -o bind "$_a_src" "$_a_dst" 2>/dev/null || true
+              nsenter -t "$_pid" -m -- mount -o remount,ro,bind "$_a_dst" 2>/dev/null || true
+              list_mounts_under_prefix "$_a_src" | awk '{ print length($0) "\t" $0 }' | sort -n | cut -f2- | while IFS= read -r _sub_m; do
+                [ -n "$_sub_m" ] && [ "$_sub_m" != "$_a_src" ] || continue
+                _sub_dst="${_sub_m#$MIRROR_ROOT/merged}"
+                if [ -n "$_sub_dst" ] && [ "$_sub_dst" != "$_sub_m" ] && ! is_target_mounted_in_pid "$_pid" "$_sub_dst"; then
+                  nsenter -t "$_pid" -m -- mount -o bind "$_sub_m" "$_sub_dst" 2>/dev/null || true
+                  nsenter -t "$_pid" -m -- mount -o remount,ro,bind "$_sub_dst" 2>/dev/null || true
+                fi
+              done
+              ;;
+            *)
+              nsenter -t "$_pid" -m -- mount -o bind "$_a_src" "$_a_dst" 2>/dev/null || true
+              nsenter -t "$_pid" -m -- mount -o remount,ro,bind "$_a_dst" 2>/dev/null || true
+              ;;
+          esac
+          if is_target_mounted_in_pid "$_pid" "$_a_dst"; then
+            _synced_count=$((_synced_count + 1))
+          fi
+        fi
+      done < "$ACTIVE_MOUNTS"
+
+      if [ "$_synced_count" -gt 0 ]; then
+        log_msg "[NS_SYNC] Propagated $_synced_count mount(s) into live $_pname (pid $_pid) mount namespace"
+      fi
+    done
+  done
+}
+
+check_soft_reboot_needed() {
+  [ "$BOOT_COMPLETED" = "1" ] && [ -s "$ACTIVE_MOUNTS" ] || return 1
+  while IFS='|' read -r _a_mod _a_dst _a_src _a_type; do
+    [ -n "$_a_dst" ] || continue
+    case "$_a_dst" in
+      /system/framework|/system/framework/*|/system/priv-app|/system/priv-app/*|/system/app|/system/app/*|/system/etc/permissions|/system/etc/permissions/*|/system/etc/sysconfig|/system/etc/sysconfig/*|/system/lib/libandroid*|/system/lib64/libandroid*|/system/fonts|/system/fonts/*|/system_ext/priv-app|/system_ext/priv-app/*|/system_ext/app|/system_ext/app/*|/system_ext/framework|/system_ext/framework/*|/product/priv-app|/product/priv-app/*|/product/app|/product/app/*|/product/framework|/product/framework/*|/vendor/framework|/vendor/framework/*)
+        return 0
+        ;;
+    esac
+  done < "$ACTIVE_MOUNTS"
+  return 1
+}
+
+propagate_to_live_namespaces
+
+if check_soft_reboot_needed; then
+  echo "1" > "$CONF_DIR/.soft_reboot_needed"
+  log_msg "[LATELOAD] Framework/PackageManager overlay active on live system; userspace soft reboot recommended"
+else
+  echo "0" > "$CONF_DIR/.soft_reboot_needed"
+fi
+
 sync_ledgers
 _tot_active=$(wc -l < "$ACTIVE_MOUNTS" 2>/dev/null | tr -d ' ')
-_tot_mirrors=$(count_ledger_type DIR_MIRROR)
+_tot_dir_mirrors=$(count_ledger_type DIR_MIRROR)
+_tot_tmpfs_mirrors=$(count_ledger_type TMPFS_MIRROR)
+_tot_overlays=$(count_ledger_type OVERLAYFS)
+_tot_mirrors=$((_tot_dir_mirrors + _tot_tmpfs_mirrors + _tot_overlays))
 _tot_binds=$(count_ledger_type FILE_BIND)
+_tot_conflicts=$(wc -l < "$CONFLICTS_FILE" 2>/dev/null | tr -d ' ')
 echo "$BOOT_ID" > "$CONF_DIR/.last_mount_boot_id"
-log_msg "[SUMMARY] Active: ${_tot_active:-0} (DIR_MIRROR: ${_tot_mirrors:-0}, FILE_BIND: ${_tot_binds:-0}) | Ledger: $DEV_LEDGER"
+log_msg "[SUMMARY] Backend: $EFFECTIVE_BACKEND | Active: ${_tot_active:-0} (DIR_MIRROR: ${_tot_mirrors:-0}, FILE_BIND: ${_tot_binds:-0}) | Conflicts: ${_tot_conflicts:-0} | Ledger: $DEV_LEDGER"
 log_msg "=== UniMount Complete ==="
 
 # Detached post-mount health check for late-load ephemeral root environments
 if [ "$BOOT_COMPLETED" = "1" ] && [ "$BOOTLOOP_GUARD" = "1" ]; then
+  echo "$BOOT_ID" > "$CONF_DIR/.lateload_guard_pending"
   _orig_ss_pid=$(pidof system_server 2>/dev/null || echo "")
   (
     trap - EXIT INT TERM
@@ -1091,6 +1812,17 @@ if [ "$BOOT_COMPLETED" = "1" ] && [ "$BOOTLOOP_GUARD" = "1" ]; then
     _now_ss_pid=$(pidof system_server 2>/dev/null || echo "")
     if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && [ -n "$_orig_ss_pid" ] && [ "$_now_ss_pid" = "$_orig_ss_pid" ]; then
       reset_bootloop_guard
+      log_msg "[BOOT_OK] $(date '+%Y-%m-%d %H:%M:%S') Late-load 25s health check passed (system_server pid: $_now_ss_pid); bootloop guard reset"
+    else
+      rm -f "$CONF_DIR/.lateload_guard_pending" 2>/dev/null
+      _late_fail_count=$(cat "$CONF_DIR/.boot_fail_count" 2>/dev/null || echo "0")
+      case "$_late_fail_count" in ''|*[!0-9]*) _late_fail_count=0 ;; esac
+      _late_fail_count=$((_late_fail_count + 1))
+      echo "$_late_fail_count" > "$CONF_DIR/.boot_fail_count"
+      log_msg "[BOOT_LATELOAD_FAIL] $(date '+%Y-%m-%d %H:%M:%S') Late-load 25s health check failed (previous pid: ${_orig_ss_pid:-none}, current: ${_now_ss_pid:-none})"
+      if [ "$_late_fail_count" -ge 2 ]; then
+        echo "$BOOT_ID" > "$CONF_DIR/.bypass_boot_id"
+      fi
     fi
   ) </dev/null >/dev/null 2>&1 &
 fi

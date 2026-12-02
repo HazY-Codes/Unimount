@@ -11,7 +11,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `v2.5.1` *(staging on `main`)* | `251` | 2026-11-23 | `main` | Local build | Flat Cool Slate & Periwinkle WebUI (3-mode theme + Monet), `grep -c` count fix, safe `config.conf` parser, deduplicated mount helpers, disclaimers |
+| `v2.6.0` *(staging on `main`)* | `260` | 2026-11-24 | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteout support, zero-copy large-file stub binds, unified priority & conflict ledger, WebUI soft reboot & reconcile banner |
 | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(latest, major)* | `250` | 2026-11-22 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass directory mirror engine, RAM mount ledger, `--unmount-all`, WebUI overhaul, GPL-3.0 |
 | [v2.4.4](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.4) | `244` | 2026-11-19 | [`f5cb122`](https://github.com/HazY-Codes/Unimount/commit/f5cb1220bb910c307b5d1c478e84f0ae666f2167) | [UniMount-v2.4.4-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.4/UniMount-v2.4.4-KSU-WebUI.zip) | Added `assets/banner.svg`, live GitHub badges, and README restructuring |
 | [v2.4.3](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.3) | `243` | 2026-11-19 | [`e13216b`](https://github.com/HazY-Codes/Unimount/commit/e13216b1920bcbda782ddb998b15b64928a75673) | [UniMount-v2.4.3-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.3/UniMount-v2.4.3-KSU-WebUI.zip) | Single-metamodule conflict guard, Safe Mode & bootloop circuit breaker, fail-closed SELinux verification |
@@ -34,18 +34,31 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 ## Detailed Release Notes
 
-### v2.5.1 *(Staging on `main`)*
+### v2.6.0 *(Staging on `main`)*
 
+- **Universal Multi-Backend Mount Engine (`MOUNT_BACKEND` in `config.conf`, `metamount.sh`, `customize.sh`, `post-fs-data.sh`):**
+  - Added `MOUNT_BACKEND=auto|mirror_bind|tmpfs_bind|overlayfs|file_bind_only` with **Ephemeral-First** `auto -> mirror_bind` resolution and runtime environment telemetry (`UniRoot`, `DFRoot`, `GhostLock`, `KernelSU`, `APatch`, `Magisk`, `early-boot` vs `late-load`).
+  - Added `tmpfs_bind` (`TMPFS_MIRROR`) RAM-backed composite directory mirrors with automatic per-directory fallback to disk `mirror_bind` when `tmpfs` mount or `Enforcing` SELinux `chcon` is rejected.
+  - Added `overlayfs` (`OVERLAYFS`) read-only multi-`lowerdir` kernel overlay mounts (`mount -t overlay overlay -o ro,lowerdir=...`) with automatic per-directory fallback to `mirror_bind` when the kernel lacks `overlay` support or a module uses `c 0 0` whiteouts / `.replace` opaque folders.
+  - Added `file_bind_only` stealth mode (skips Pass 1 directory mirroring and applies Pass 2 `FILE_BIND` mounts only).
+- **Audited Mount Engine & Ephemeral-Root Lifecycle Enhancements (`metamount.sh`, `service.sh`, `boot-completed.sh`):**
+  - **Recursive Mirror Bind (`rbind`) & Child Submount Verification:** Step 4 of `build_and_mount_mirror_anc` mounts composite mirrors with `mount -o rbind` and explicitly verifies/attaches every inner subdirectory and stub-file bind mount (`$INNER_BINDS`) onto the target partition (`remount,ro,bind`), rolling back cleanly if any child mount fails.
+  - **Global PID 1 & Live Userspace Mount Namespace Sync (`nsenter`):** Enforces execution inside PID 1's global mount namespace (`nsenter -t 1 -m`) and propagates late-load active mounts (and `--unmount-all` / reconcile detaches) into isolated `zygote`, `zygote64`, and `system_server` mount namespaces (`[NS_SYNC]`).
+  - **Late-Load `boot-completed.sh` Race Fix & Guarded `--soft-reboot` Watchdog:** Added `.lateload_guard_pending` so `boot-completed.sh` defers guard reset on ephemeral late-load sessions until the 25-second `system_server` watchdog completes, `service.sh` re-entry when active ledgers are empty, automatic framework/app reload detection (`.soft_reboot_needed`), and `metamount.sh --soft-reboot` with a 45-second `system_server` stability watchdog that auto-detaches overlays and recovers userspace on failure.
+  - **`.replace` Opaque Directories & `c 0 0` Whiteouts:** Added Pass 1 discovery and composition support for `.replace` marker files (`[OPAQUE_DIR]`) and character device whiteouts (`[WHITEOUT]`), hiding stock files, symlinks, and subdirectories cleanly.
+  - **Zero-Copy Large-File Stub Binds (`> 256 KB`):** Regular files `> 256 KB` inside `DIR_MIRROR` (and all regular files inside `TMPFS_MIRROR`) are bind-mounted read-only onto 0-byte SELinux-labeled stubs instead of copied, with safe unmount-before-unlink guards during multi-module composition.
+  - **Unified First-Wins Priority & Conflict Ledger:** Unified Pass 1 (`DIR_MIRROR`, `TMPFS_MIRROR`, `OVERLAYFS`) and Pass 2 (`FILE_BIND`) module evaluation order (`modules.txt` order in `manual` mode; sorted module IDs in `auto` mode) under first-wins priority, logging collisions to `[CONFLICT]`, `/data/adb/unimount/conflicts.list`, and `/dev/unimount_conflicts`.
 - **Shell Engine Refactor & Hardening (`metamount.sh`, `customize.sh`, `post-fs-data.sh`, `service.sh`, `boot-completed.sh`, `action.sh`, `uninstall.sh`):**
   - Added a `busybox awk` fallback shim (for KSU/APatch/Magisk) and pure POSIX `get_selinux_ctx` so scripts never fail when `/system/bin/awk` is absent.
   - Hardened `.lock` acquisition with atomic `mv` stale-lock reclamation, positive numeric PID validation, and PID-verified `EXIT`/`INT`/`TERM` trap cleanup that exits properly on signals.
   - Added active foreign-metamodule and `disable`/`remove` stand-down checks before creating runtime directories across `metamount.sh`, `post-fs-data.sh`, `service.sh`, `boot-completed.sh`, and `action.sh`.
   - Fixed a POSIX `grep -c ... || echo 0` bug that emitted a double zero (`0\n0`) when active mirror or bind counts were zero.
-  - Replaced `. "$CONF_DIR/config.conf"` sourcing with an EOF-safe `KEY=VALUE` parser (`load_config`) restricted to the 7 supported config keys.
+  - Replaced `. "$CONF_DIR/config.conf"` sourcing with an EOF-safe `KEY=VALUE` parser (`load_config`) restricted to the 8 supported config keys.
   - Consolidated duplicated `/proc/self/mountinfo` / `/proc/mounts` queries and unmount loops into shared `read_mount_table`, `umount_one`, and `umount_under_prefix` helpers, and verified `system_server` PID stability in the detached 25s late-load health check.
-- **WebUI Redesign (`webroot/`):**
+- **WebUI Redesign & Universal Controls (`webroot/`):**
   - Replaced blur/glass styling with a flat Cool Slate & Periwinkle utility interface featuring a status hero card, 2-column stat tiles, collapsible environment details (Android version, ABI list, Seccomp status), hairline-outlined behaviour cards with Material 3 switches, and a bottom navigation bar.
   - Added 3-mode theming (`System`, `Light`, `Dark`) with acyclic KernelSU Monet dynamic color binding (`localStorage` persisted) and top-bar theme cycling.
+  - Added a Universal Root Bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Mount Backend selector (`MOUNT_BACKEND`), live **Configuration changed -> Reconcile now** banner, late-load **Userspace soft reboot recommended** banner, confirmed userspace **Soft reboot** (`metamount.sh --soft-reboot` with 45s auto-recovery watchdog), per-module conflict badges & `Conflicts` filter chip, and a 4-tab Diagnostics viewer (`mount.log`, `Active ledger`, `Conflicts`, `/proc/mounts`).
   - Hardened `webroot/app.js`: added `busybox awk` fallback, `/proc/self/mountinfo` + full Safe Mode checks, newline padding after every `cat` in `SCAN_SCRIPT`, `errno` verification before success toasts, disabled root controls when offline, `grep --` option guards, and `ksuExec` timer cleanup.
 - **Documentation:**
   - Added `CHANGELOG.md` with Shizuku+-style release and commit tables, cleaned up `README.md`, and added explicit Responsibility and AI Assistance disclaimers.

@@ -1,0 +1,73 @@
+name: Audit and Package
+
+on:
+  push:
+    branches:
+      - "fix/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Static audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate shell syntax
+        run: sh -n *.sh
+
+      - name: Validate WebUI JavaScript
+        run: node --check webroot/app.js
+
+      - name: Verify required module files
+        run: |
+          set -eu
+          for file in \
+            module.prop action.sh customize.sh metamount.sh post-fs-data.sh \
+            service.sh boot-completed.sh uninstall.sh webroot/index.html \
+            webroot/app.js webroot/styles.css \
+            META-INF/com/google/android/update-binary \
+            META-INF/com/google/android/updater-script
+          do
+            test -f "$file" || { echo "Missing required file: $file" >&2; exit 1; }
+          done
+
+      - name: Package module ZIP
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          output = Path("UniMount-audit.zip")
+          excluded = {".git", ".github", "UniMount-audit.zip"}
+
+          with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+              for path in sorted(Path(".").rglob("*")):
+                  if path.is_file() and not any(part in excluded for part in path.parts):
+                      archive.write(path, path.as_posix().removeprefix("./"))
+
+          with ZipFile(output, "r") as archive:
+              bad = archive.testzip()
+              if bad:
+                  raise RuntimeError(f"Corrupt ZIP entry: {bad}")
+          PY
+
+      - name: Upload audit package
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniMount-audit-package
+          path: UniMount-audit.zip
+          if-no-files-found: error

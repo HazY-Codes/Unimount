@@ -11,7 +11,8 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `v2.6.3` *(staging on `main`)* | `263` | 2026-12-08 | `main` | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
+| `v2.6.4` *(staging on `main`)* | `264` | 2026-12-08 | `main` | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches, wrapper & scanner fallback code |
+| `v2.6.3` | `263` | 2026-12-08 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
 | `v2.6.1` | `261` | 2026-12-02 | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down mirror detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & bootloop-guard fixes |
 | `v2.6.0` | `260` | 2026-11-24 | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteout support, zero-copy large-file stub binds, unified priority & conflict ledger, WebUI soft reboot & reconcile banner |
 | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(latest, major)* | `250` | 2026-11-22 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass directory mirror engine, RAM mount ledger, `--unmount-all`, WebUI overhaul, GPL-3.0 |
@@ -26,6 +27,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Commit | Linked Release | Date | Diff | Summary |
 | :--- | :--- | :---: | :---: | :--- |
+| [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | `v2.6.3` | 2026-12-08 | [`v2.5.0...1105174`](https://github.com/HazY-Codes/Unimount/compare/v2.5.0...11051746393597ef5b69a98c5dcdd49bd7385837) | `[v2.6.3] fix(webui,engine): fix mount detection, classification, and orphan hygiene` |
 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) | 2026-11-22 | [`v2.4.4...v2.5.0`](https://github.com/HazY-Codes/Unimount/compare/v2.4.4...v2.5.0) | `[v2.5.0] feat(engine,webui): add 2-pass directory mirror engine, RAM mount ledger, M3 Expressive WebUI, and GPL-3.0 license` |
 | [`f5cb122`](https://github.com/HazY-Codes/Unimount/commit/f5cb1220bb910c307b5d1c478e84f0ae666f2167) | [v2.4.4](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.4) | 2026-11-19 | [`v2.4.3...v2.4.4`](https://github.com/HazY-Codes/Unimount/compare/v2.4.3...v2.4.4) | `[v2.4.4] docs(readme): add hero SVG banner, live GitHub badges, and typing tagline header` |
 | [`e13216b`](https://github.com/HazY-Codes/Unimount/commit/e13216b1920bcbda782ddb998b15b64928a75673) | [v2.4.3](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.3) | 2026-11-19 | [`v2.4.2...v2.4.3`](https://github.com/HazY-Codes/Unimount/compare/v2.4.2...v2.4.3) | `[v2.4.3] feat(safety): add metamodule conflict, bootloop, and SELinux mount safeguards` |
@@ -36,7 +38,19 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 ## Detailed Release Notes
 
-### v2.6.3 *(Staging on `main`)*
+### v2.6.4 *(Staging on `main`)*
+
+- **Added — Soft-Reboot Pre-Flight & Live Readiness Telemetry (`metamount.sh`, `action.sh`, `webroot/`):**
+  - Added read-only, lock-free `metamount.sh --preflight` (`preflight`) action verifying `/system/bin/app_process64` (or `app_process`) executability, non-`nosuid` `/system/bin` under SELinux `Enforcing`, `setprop`, active watchdog lock state, and `setsid` + writable root-cgroup detachment (`READY: ...` exit `0`, `BLOCKED: ...` exit `1`), automatically printed after mount reconciliation in `action.sh`.
+  - Added live `SR_READY` / `SR_REASON` / `SR_WATCHDOG` / `SR_LAST` telemetry to WebUI `SCAN_SCRIPT`, surfaced in an always-visible **Soft-reboot readiness** row (`#sys-softreboot`) on the Status card and a color-coded pre-flight status summary (`#sr-dialog-status`) inside the Soft Reboot confirmation dialog.
+- **Added — KernelSU Metamodule Uninstall Hook (`metauninstall.sh`, `customize.sh`, `.github/workflows/audit.yml`):**
+  - Added `metauninstall.sh` to atomically prune uninstalled module IDs from `/data/adb/unimount/modules.txt` and log `[METAUNINSTALL]` entries to `mount.log`.
+- **Removed — Dead, No-Op & Redundant Controls/Code (`metamount.sh`, `post-fs-data.sh`, `customize.sh`, `webroot/`):**
+  - Removed the no-op `SKIP_ZYGISK_ONLY` config key and WebUI switch (modules without partition folders are already skipped unconditionally).
+  - Removed the redundant `DIR_MIRROR_INJECT` config toggle (`MOUNT_BACKEND=file_bind_only` already controls file-bind-only mode cleanly; legacy `DIR_MIRROR_INJECT=0` in existing `config.conf` files remains transparently mapped to `file_bind_only` for seamless upgrades).
+  - Removed dead `BINDCOUNT`/`MIRRORCOUNT` fallback `awk` counters from `SCAN_SCRIPT`, the redundant 1-line `propagate_to_live_namespaces()` wrapper in `metamount.sh`, and the duplicate **Check for updates** footer link + unused `.card-footer-note`/`.text-link` CSS from the Behaviour tab.
+
+### v2.6.3
 
 - **Mount Detection Overhaul (`webroot/app.js`, `metamount.sh`):**
   - Switched `SCAN_SCRIPT` and `/proc/mounts` diagnostics to read PID 1's global mount namespace (`/proc/1/mountinfo` / `/proc/1/mounts`) before falling back to `/proc/self/*`, preventing isolated WebUI namespaces from hiding active mounts.

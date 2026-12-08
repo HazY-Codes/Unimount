@@ -40,7 +40,7 @@ cleanup_orphan_dir() {
   rm -rf "/data/adb/$_data_dir"
 }
 
-ui_print "- Installing UniMount v2.6.3 (Knox 0x0 Safe)"
+ui_print "- Installing UniMount v2.6.4 (Knox 0x0 Safe)"
 
 # Abort if another active metamodule owns /data/adb/metamodule
 if [ -L /data/adb/metamodule ] || [ -e /data/adb/metamodule ]; then
@@ -81,8 +81,6 @@ mkdir -p "$CONF_DIR" "$CONF_DIR/mirror/merged" "$CONF_DIR/mirror/ovstage"
 ensure_config_key MOUNT_BACKEND auto
 ensure_config_key MOUNT_MODE auto
 ensure_config_key SELINUX_MIRROR 1
-ensure_config_key DIR_MIRROR_INJECT 1
-ensure_config_key SKIP_ZYGISK_ONLY 1
 ensure_config_key LOG_VERBOSE 1
 ensure_config_key BOOTLOOP_GUARD 1
 ensure_config_key PROTECT_CRITICAL_PATHS 1
@@ -123,8 +121,8 @@ if [ "$_need_wire" = "1" ]; then
   ln -sf /data/adb/modules/unimount /data/adb/metamodule
 fi
 
-chmod 0755 "$MODPATH/metamount.sh" "$MODPATH/post-fs-data.sh" "$MODPATH/service.sh" \
-  "$MODPATH/boot-completed.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null
+chmod 0755 "$MODPATH/metamount.sh" "$MODPATH/metauninstall.sh" "$MODPATH/post-fs-data.sh" \
+  "$MODPATH/service.sh" "$MODPATH/boot-completed.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null
 chmod 0644 "$MODPATH/module.prop" "$MODPATH/banner.png" "$MODPATH/assets/banner.svg" \
   "$MODPATH/LICENSE" "$MODPATH/README.md" "$MODPATH/CHANGELOG.md" \
   "$MODPATH/webroot/icon.png" "$MODPATH/webroot/index.html" "$MODPATH/webroot/styles.css" \

@@ -41,7 +41,7 @@ jobs:
           set -eu
           for file in \
             module.prop banner.png action.sh customize.sh metamount.sh \
-            post-fs-data.sh service.sh boot-completed.sh uninstall.sh \
+            metauninstall.sh post-fs-data.sh service.sh boot-completed.sh uninstall.sh \
             webroot/index.html webroot/app.js webroot/styles.css \
             webroot/icon.png webroot/known_dirs.json \
             META-INF/com/google/android/update-binary \

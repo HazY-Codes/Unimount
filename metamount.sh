@@ -36,7 +36,7 @@ if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc
   fi
 fi
 
-VERSION="v2.6.3"
+VERSION="v2.6.4"
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=. ;;
@@ -87,7 +87,7 @@ another_metamodule_active() {
 
 # Normal mount runs stand down before touching /data/adb/unimount if disabled or superseded
 case "$ACTION_MODE" in
-  --unmount-all|unmount|unmount-all|--soft-reboot|soft-reboot|--sync-ns|sync-ns) ;;
+  --unmount-all|unmount|unmount-all|--soft-reboot|soft-reboot|--sync-ns|sync-ns|--preflight|preflight) ;;
   *)
     if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
       exit 0
@@ -100,7 +100,9 @@ case "$ACTION_MODE" in
     ;;
 esac
 
-mkdir -p "$CONF_DIR" "$MIRROR_ROOT/merged" "$OVSTAGE_ROOT"
+if [ "$ACTION_MODE" != "--preflight" ] && [ "$ACTION_MODE" != "preflight" ]; then
+  mkdir -p "$CONF_DIR" "$MIRROR_ROOT/merged" "$OVSTAGE_ROOT"
+fi
 
 log_msg() {
   printf '%s\n' "$1" >> "$LOG_FILE"
@@ -228,6 +230,7 @@ fi
 
 if [ "$_UNIMOUNT_LOCK_EXTERNAL" != "1" ]; then
   case "$ACTION_MODE" in
+    --preflight|preflight) ;;
     --unmount-all|unmount|unmount-all)
       if ! acquire_lock_wait 15; then
         log_msg "[WARN_LOCK] Timed out waiting 15s for lock during --unmount-all; proceeding with emergency teardown."
@@ -256,6 +259,9 @@ if [ "$_UNIMOUNT_LOCK_EXTERNAL" != "1" ]; then
 fi
 
 cleanup_runtime() {
+  if [ "$ACTION_MODE" = "--preflight" ] || [ "$ACTION_MODE" = "preflight" ]; then
+    return 0
+  fi
   if [ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$$" ]; then
     rm -rf "$LOCK_DIR" 2>/dev/null
   fi
@@ -303,11 +309,10 @@ load_config() {
   MOUNT_BACKEND="auto"
   MOUNT_MODE="auto"
   SELINUX_MIRROR="1"
-  DIR_MIRROR_INJECT="1"
-  SKIP_ZYGISK_ONLY="1"
   LOG_VERBOSE="1"
   BOOTLOOP_GUARD="1"
   PROTECT_CRITICAL_PATHS="1"
+  _LEGACY_DIR_MIRROR="1"
 
   [ -r "$CONF_DIR/config.conf" ] || return 0
   while IFS='=' read -r _k _v || [ -n "$_k" ]; do
@@ -328,9 +333,8 @@ load_config() {
       SELINUX_MIRROR)
         [ "$_v" = "0" ] && SELINUX_MIRROR="0" || SELINUX_MIRROR="1" ;;
       DIR_MIRROR_INJECT)
-        [ "$_v" = "0" ] && DIR_MIRROR_INJECT="0" || DIR_MIRROR_INJECT="1" ;;
-      SKIP_ZYGISK_ONLY)
-        [ "$_v" = "0" ] && SKIP_ZYGISK_ONLY="0" || SKIP_ZYGISK_ONLY="1" ;;
+        # Legacy compatibility for pre-v2.6.4 configs: DIR_MIRROR_INJECT=0 maps to file_bind_only
+        [ "$_v" = "0" ] && _LEGACY_DIR_MIRROR="0" || _LEGACY_DIR_MIRROR="1" ;;
       LOG_VERBOSE)
         [ "$_v" = "0" ] && LOG_VERBOSE="0" || LOG_VERBOSE="1" ;;
       BOOTLOOP_GUARD)
@@ -365,7 +369,7 @@ detect_root_env() {
 }
 
 resolve_effective_backend() {
-  if [ "$DIR_MIRROR_INJECT" != "1" ] || [ "$MOUNT_BACKEND" = "file_bind_only" ]; then
+  if [ "${_LEGACY_DIR_MIRROR:-1}" != "1" ] || [ "$MOUNT_BACKEND" = "file_bind_only" ]; then
     EFFECTIVE_BACKEND="file_bind_only"
   elif [ "$MOUNT_BACKEND" = "auto" ]; then
     if grep -Eq '(^|[[:space:]])overlay$' /proc/filesystems 2>/dev/null; then
@@ -897,7 +901,79 @@ EOF
   exit 0
 }
 
+preflight_soft_reboot() {
+  load_config
+  _pf_se=$(getenforce 2>/dev/null || echo "Enforcing")
+  _pf_bin="/system/bin/app_process64"
+  [ -e "$_pf_bin" ] || _pf_bin="/system/bin/app_process"
+
+  _pf_cg=0
+  for _cg in /sys/fs/cgroup/cgroup.procs /dev/cgroup/cgroup.procs /acct/cgroup.procs; do
+    if [ -w "$_cg" ]; then
+      _pf_cg=1
+      break
+    fi
+  done
+
+  _pf_setsid=0
+  if command -v setsid >/dev/null 2>&1 || \
+     { [ -n "$_UNIMOUNT_BB" ] && { "$_UNIMOUNT_BB" --list 2>/dev/null | grep -Fxq setsid || "$_UNIMOUNT_BB" setsid --help >/dev/null 2>&1; }; }; then
+    _pf_setsid=1
+  fi
+
+  if [ "$BOOTLOOP_GUARD" != "1" ]; then
+    _pf_wd="guard off"
+  elif [ "$_pf_cg" = "1" ] && [ "$_pf_setsid" = "1" ]; then
+    _pf_wd="60s root-cgroup"
+  elif [ "$_pf_cg" = "1" ]; then
+    _pf_wd="60s root-cgroup (no setsid)"
+  elif [ "$_pf_setsid" = "1" ]; then
+    _pf_wd="60s detached"
+  else
+    _pf_wd="60s basic"
+  fi
+
+  _pf_nosuid=0
+  if target_has_nosuid "$_pf_bin" || target_has_nosuid "/system/bin"; then
+    _pf_nosuid=1
+  fi
+
+  _pf_blocker=""
+  if [ ! -s "$_pf_bin" ] || [ ! -x "$_pf_bin" ]; then
+    _pf_blocker="$_pf_bin is missing or non-executable"
+  elif ! command -v setprop >/dev/null 2>&1; then
+    _pf_blocker="setprop command unavailable"
+  elif [ "$_pf_se" = "Enforcing" ] && [ "$_pf_nosuid" = "1" ]; then
+    _pf_blocker="/system/bin carries nosuid under SELinux Enforcing"
+  elif [ -d "$SR_LOCK_DIR" ]; then
+    _pf_sr_pid=$(cat "$SR_LOCK_DIR/pid" 2>/dev/null)
+    case "$_pf_sr_pid" in
+      ''|0|*[!0-9]*) ;;
+      *)
+        if kill -0 "$_pf_sr_pid" 2>/dev/null; then
+          _pf_blocker="soft reboot watchdog already active (pid $_pf_sr_pid)"
+        fi
+        ;;
+    esac
+  fi
+
+  if [ -n "$_pf_blocker" ]; then
+    echo "BLOCKED: $_pf_blocker | SELinux=$_pf_se | watchdog=$_pf_wd"
+    exit 1
+  fi
+
+  if [ "$_pf_nosuid" = "1" ]; then
+    echo "READY: $_pf_bin executable (nosuid tolerated under $_pf_se) | watchdog=$_pf_wd"
+  else
+    echo "READY: $_pf_bin executable | /system/bin non-nosuid | SELinux=$_pf_se | watchdog=$_pf_wd"
+  fi
+  exit 0
+}
+
 case "$ACTION_MODE" in
+  --preflight|preflight)
+    preflight_soft_reboot
+    ;;
   --unmount-all|unmount|unmount-all)
     unmount_all_mounts
     ;;
@@ -927,7 +1003,7 @@ if [ "${_UNIMOUNT_KEEP_LOG:-0}" = "1" ] && [ -f "$LOG_FILE" ]; then
 else
   printf '=== UniMount %s Run: %s ===\n' "$VERSION" "$(date '+%Y-%m-%d %H:%M:%S')" > "$LOG_FILE"
 fi
-log_msg "[INFO] Backend: $MOUNT_BACKEND->$EFFECTIVE_BACKEND | Env: $ROOT_ENV | Mode: $MOUNT_MODE | SELinux: $SELINUX_STATE (Mirror: $SELINUX_MIRROR) | DirMirror: $DIR_MIRROR_INJECT | Guard: $BOOTLOOP_GUARD | CriticalProtect: $PROTECT_CRITICAL_PATHS"
+log_msg "[INFO] Backend: $MOUNT_BACKEND->$EFFECTIVE_BACKEND | Env: $ROOT_ENV | Mode: $MOUNT_MODE | SELinux: $SELINUX_STATE (Mirror: $SELINUX_MIRROR) | Guard: $BOOTLOOP_GUARD | CriticalProtect: $PROTECT_CRITICAL_PATHS"
 
 # Safe Mode bypass (Android Safe Mode or KernelSU safe-mode marker)
 SAFE_PERSIST=$(getprop persist.sys.safemode 2>/dev/null || echo "0")
@@ -1481,8 +1557,8 @@ while IFS= read -r mod_id; do
     fi
   done
 
-  if [ "$has_overlay" = "0" ] && [ "$SKIP_ZYGISK_ONLY" = "1" ]; then
-    log_verbose "[INFO] $mod_id: Zygisk / service-only module (no partition overlay)"
+  if [ "$has_overlay" = "0" ]; then
+    log_verbose "[INFO] $mod_id: no partition overlay"
   fi
 done < "$ORDERED_MODS"
 
@@ -2402,11 +2478,6 @@ else
   log_msg "[WARN_MIRROR] Skipping Pass 1 and Pass 2 because stale mounts remain under $MIRROR_ROOT."
 fi
 
-# Propagate active mounts into live zygote / system_server namespaces if isolated from PID 1 on late-load root
-propagate_to_live_namespaces() {
-  sync_mounts_to_live_namespaces
-}
-
 check_soft_reboot_needed() {
   { [ "$BOOT_COMPLETED" = "1" ] || [ "${KSU_LATE_LOAD:-0}" = "1" ]; } && [ -s "$ACTIVE_MOUNTS" ] || return 1
   while IFS='|' read -r _a_mod _a_dst _a_src _a_type; do
@@ -2427,7 +2498,8 @@ check_soft_reboot_needed() {
   return 1
 }
 
-propagate_to_live_namespaces
+# Propagate active mounts into live zygote / system_server namespaces if isolated from PID 1 on late-load root
+sync_mounts_to_live_namespaces
 
 if check_soft_reboot_needed; then
   echo "1" > "$CONF_DIR/.soft_reboot_needed"

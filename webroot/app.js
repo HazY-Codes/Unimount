@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.6.3";
-  const APP_VERSION_CODE = "263";
+  const APP_VERSION = "v2.6.4";
+  const APP_VERSION_CODE = "264";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];
@@ -12,8 +12,6 @@
     "cfg-mount-backend",
     "cfg-manual-mode",
     "cfg-selinux-mirror",
-    "cfg-dir-mirror",
-    "cfg-skip-zygisk",
     "cfg-bootloop-guard",
     "cfg-protect-critical",
     "cfg-log-verbose"
@@ -472,34 +470,39 @@
     selfRemove: false,
     foreignMetamodule: "",
     bootFailCount: 0,
+    softReboot: {
+      ready: true,
+      reason: "ok",
+      watchdog: "60s root-cgroup",
+      last: ""
+    },
     config: {
       MOUNT_BACKEND: "auto",
       MOUNT_MODE: "auto",
       SELINUX_MIRROR: "1",
-      DIR_MIRROR_INJECT: "1",
-      SKIP_ZYGISK_ONLY: "1",
       LOG_VERBOSE: "1",
       BOOTLOOP_GUARD: "1",
       PROTECT_CRITICAL_PATHS: "1"
     }
   };
 
-  // Single-pass PID 1 namespace-aware root scanner with busybox awk fallback, external mount discovery, and orphan script-ref hints
+  // Single-pass PID 1 namespace-aware root scanner with soft-reboot pre-flight telemetry, external mount discovery, and orphan script-ref hints
   const SCAN_SCRIPT = `
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/system/bin:/vendor/bin:$PATH"
-if ! command -v awk >/dev/null 2>&1; then
-  for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
-    if [ -x "$_bb" ]; then
-      _UM_BB="$_bb"
-      awk() { "$_UM_BB" awk "$@"; }
-      break
-    fi
-  done
+_UM_BB=""
+for _bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+  if [ -x "$_bb" ]; then
+    _UM_BB="$_bb"
+    break
+  fi
+done
+if ! command -v awk >/dev/null 2>&1 && [ -n "$_UM_BB" ]; then
+  awk() { "$_UM_BB" awk "$@"; }
 fi
 
 mkdir -p /data/adb/unimount
 [ -f /data/adb/unimount/modules.txt ] || touch /data/adb/unimount/modules.txt
-[ -f /data/adb/unimount/config.conf ] || printf "MOUNT_BACKEND=auto\\nMOUNT_MODE=auto\\nSELINUX_MIRROR=1\\nDIR_MIRROR_INJECT=1\\nSKIP_ZYGISK_ONLY=1\\nLOG_VERBOSE=1\\nBOOTLOOP_GUARD=1\\nPROTECT_CRITICAL_PATHS=1\\n" > /data/adb/unimount/config.conf
+[ -f /data/adb/unimount/config.conf ] || printf "MOUNT_BACKEND=auto\\nMOUNT_MODE=auto\\nSELINUX_MIRROR=1\\nLOG_VERBOSE=1\\nBOOTLOOP_GUARD=1\\nPROTECT_CRITICAL_PATHS=1\\n" > /data/adb/unimount/config.conf
 
 _boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "")
 _last_mount_boot=$(cat /data/adb/unimount/.last_mount_boot_id 2>/dev/null || echo "")
@@ -538,40 +541,12 @@ fi
 
 _ledger_file=""
 _ledger_src="none"
-_ledger_valid=0
 if [ -r /dev/unimount_active_mounts ]; then
   _ledger_file="/dev/unimount_active_mounts"
   _ledger_src="/dev/unimount_active_mounts"
-  _ledger_valid=1
 elif [ -n "$_boot_id" ] && [ "$_boot_id" = "$_last_mount_boot" ] && [ -r /data/adb/unimount/active_mounts.list ]; then
   _ledger_file="/data/adb/unimount/active_mounts.list"
   _ledger_src="active_mounts.list"
-  _ledger_valid=1
-fi
-
-_active_count=0
-_mirror_count=0
-if [ "$_ledger_valid" = "1" ]; then
-  if [ -s "$_ledger_file" ]; then
-    _active_count=$(wc -l < "$_ledger_file" 2>/dev/null | tr -d ' ')
-    _mirror_count=$(awk -F'|' '$4 ~ /^(DIR_MIRROR|TMPFS_MIRROR|OVERLAYFS)$/ { c++ } END { print c + 0 }' "$_ledger_file" 2>/dev/null)
-  fi
-elif [ -n "$_mi_file" ]; then
-  # Fallback only when UniMount ledger does not exist yet; strictly exclude internal /unimount/mirror/ staging targets
-  _active_count=$(awk '
-    {
-      root = $4; mp = $5; fst = ""; msrc = ""; opts = ""
-      for (i = 6; i <= NF; i++) {
-        if ($i == "-") { fst = $(i + 1); msrc = $(i + 2); opts = $(i + 3); break }
-      }
-      if (mp ~ /\\/unimount\\/mirror\\// || mp ~ /^\\/data\\/adb\\//) next
-      if (root ~ /\\/unimount\\/mirror\\/(merged|ovstage)/ || (fst == "overlay" && opts ~ /\\/unimount\\/mirror\\/ovstage/) || (fst == "tmpfs" && msrc == "unimount_tmpfs")) {
-        c++
-      }
-    }
-    END { print c + 0 }
-  ' "$_mi_file" 2>/dev/null)
-  _mirror_count="$_active_count"
 fi
 
 _has_overlay=0
@@ -603,6 +578,68 @@ if [ "$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] || [ "$(getprop ro.sy
   _safemode=1
 fi
 
+_selinux_cur=$(getenforce 2>/dev/null || echo Enforcing)
+_sr_bin="/system/bin/app_process64"
+[ -e "$_sr_bin" ] || _sr_bin="/system/bin/app_process"
+_sr_nosuid=0
+if [ -n "$_mi_file" ]; then
+  _U_ARG="$_sr_bin" awk '
+    BEGIN { tgt = ENVIRON["_U_ARG"] }
+    {
+      mp = $5
+      gsub(/\\\\040/, " ", mp); gsub(/\\\\011/, "\\t", mp); gsub(/\\\\134/, "\\\\", mp)
+      if (mp == tgt || mp == "/" || substr(tgt, 1, length(mp) + 1) == mp "/") {
+        if (length(mp) >= best_len) { best_len = length(mp); best_opts = $6 }
+      }
+    }
+    END { if (best_len > 0 && ("," best_opts ",") ~ /,nosuid,/) exit 0; exit 1 }
+  ' "$_mi_file" 2>/dev/null && _sr_nosuid=1
+fi
+_sr_cg=0
+for _cg in /sys/fs/cgroup/cgroup.procs /dev/cgroup/cgroup.procs /acct/cgroup.procs; do
+  if [ -w "$_cg" ]; then _sr_cg=1; break; fi
+done
+_sr_setsid=0
+if command -v setsid >/dev/null 2>&1 || { [ -n "$_UM_BB" ] && { "$_UM_BB" --list 2>/dev/null | grep -Fxq setsid || "$_UM_BB" setsid --help >/dev/null 2>&1; }; }; then
+  _sr_setsid=1
+fi
+if [ "$_sr_cg" = "1" ] && [ "$_sr_setsid" = "1" ]; then
+  _sr_watchdog="60s root-cgroup"
+elif [ "$_sr_cg" = "1" ]; then
+  _sr_watchdog="60s root-cgroup (no setsid)"
+elif [ "$_sr_setsid" = "1" ]; then
+  _sr_watchdog="60s detached"
+else
+  _sr_watchdog="60s basic"
+fi
+_sr_ready=1
+_sr_reason="ok"
+if [ ! -s "$_sr_bin" ] || [ ! -x "$_sr_bin" ]; then
+  _sr_ready=0
+  _sr_reason="$_sr_bin not executable"
+elif ! command -v setprop >/dev/null 2>&1; then
+  _sr_ready=0
+  _sr_reason="setprop unavailable"
+elif [ "$_selinux_cur" = "Enforcing" ] && [ "$_sr_nosuid" = "1" ]; then
+  _sr_ready=0
+  _sr_reason="/system/bin has nosuid under Enforcing"
+elif [ -d /data/adb/unimount/.soft_reboot.lock ]; then
+  _sr_lpid=$(cat /data/adb/unimount/.soft_reboot.lock/pid 2>/dev/null)
+  case "$_sr_lpid" in
+    ''|0|*[!0-9]*) ;;
+    *)
+      if kill -0 "$_sr_lpid" 2>/dev/null; then
+        _sr_ready=0
+        _sr_reason="watchdog already active (pid $_sr_lpid)"
+      fi
+      ;;
+  esac
+fi
+_sr_last=""
+if [ -r /data/adb/unimount/mount.log ]; then
+  _sr_last=$(grep -E '^\\[SOFT_REBOOT_(OK|RECOVERY|ABORT)\\]' /data/adb/unimount/mount.log 2>/dev/null | tail -n 1)
+fi
+
 _abi=$(getprop ro.product.cpu.abilist 2>/dev/null)
 [ -n "$_abi" ] || _abi=$(uname -m)
 
@@ -611,7 +648,7 @@ echo "MODEL=$(getprop ro.product.model) ($(getprop ro.build.display.id))"
 echo "ANDROID=$(getprop ro.build.version.release) ($(getprop ro.build.version.sdk))"
 echo "ABI=$_abi"
 echo "KERNEL=$(uname -r) ($(uname -m))"
-echo "SELINUX=$(getenforce 2>/dev/null || echo Enforcing)"
+echo "SELINUX=$_selinux_cur"
 echo "SECCOMP=$_seccomp"
 echo "KNOX=$(getprop ro.boot.warranty_bit 2>/dev/null || echo 0)"
 echo "DISK=$(df -Ph /data/adb 2>/dev/null | tail -n 1 | awk '{print $3 " / " $2 " (" $5 ")"}')"
@@ -623,13 +660,15 @@ echo "KSUD=$(/data/adb/ksud --version 2>/dev/null || /data/adb/apd --version 2>/
 echo "ROOTENV=$_root_env"
 echo "HASOVERLAY=$_has_overlay"
 echo "BUILTIN_ZYGISK=$_builtin_zygisk"
-echo "BINDCOUNT=\${_active_count:-0}"
-echo "MIRRORCOUNT=\${_mirror_count:-0}"
 echo "LEDGERSRC=$_ledger_src"
 echo "BOOTFAIL=$(cat /data/adb/unimount/.boot_fail_count 2>/dev/null || echo 0)"
 echo "GUARDBYPASSED=$_guard_bypassed"
 echo "SAFEMODE=$_safemode"
 echo "SOFTREBOOTNEEDED=$(cat /data/adb/unimount/.soft_reboot_needed 2>/dev/null || echo 0)"
+echo "SR_READY=$_sr_ready"
+echo "SR_REASON=$_sr_reason"
+echo "SR_WATCHDOG=$_sr_watchdog"
+echo "SR_LAST=$_sr_last"
 
 echo "===ACTIVE_MOUNTS==="
 [ -n "$_ledger_file" ] && [ -s "$_ledger_file" ] && { cat "$_ledger_file" 2>/dev/null; echo ""; }
@@ -897,17 +936,25 @@ done
       MOUNT_BACKEND: "auto",
       MOUNT_MODE: "auto",
       SELINUX_MIRROR: "1",
-      DIR_MIRROR_INJECT: "1",
-      SKIP_ZYGISK_ONLY: "1",
       LOG_VERBOSE: "1",
       BOOTLOOP_GUARD: "1",
       PROTECT_CRITICAL_PATHS: "1"
     };
+    let legacyDirMirrorOff = false;
     for (const l of (sections.CONFIG || [])) {
       const idx = l.indexOf("=");
-      if (idx > 0) cfg[l.slice(0, idx).trim()] = l.slice(idx + 1).trim();
+      if (idx > 0) {
+        const k = l.slice(0, idx).trim();
+        const v = l.slice(idx + 1).trim();
+        if (k === "DIR_MIRROR_INJECT") {
+          if (v === "0") legacyDirMirrorOff = true;
+        } else if (Object.prototype.hasOwnProperty.call(cfg, k)) {
+          cfg[k] = v;
+        }
+      }
     }
     if (!MOUNT_BACKENDS.includes(cfg.MOUNT_BACKEND)) cfg.MOUNT_BACKEND = "auto";
+    if (legacyDirMirrorOff) cfg.MOUNT_BACKEND = "file_bind_only";
 
     const hasOverlay = sys.HASOVERLAY !== "0";
     const effectiveBackend = resolveEffectiveBackend(cfg, hasOverlay);
@@ -915,6 +962,12 @@ done
     const guardBypassed = cfg.BOOTLOOP_GUARD !== "0" && sys.GUARDBYPASSED === "1";
     const selfDisabled = sys.SELF_DISABLED === "1";
     const selfRemove = sys.SELF_REMOVE === "1";
+    const softReboot = {
+      ready: sys.SR_READY !== "0",
+      reason: sys.SR_REASON && sys.SR_REASON !== "ok" ? sys.SR_REASON : "ok",
+      watchdog: cfg.BOOTLOOP_GUARD === "0" ? "guard off" : (sys.SR_WATCHDOG || "60s root-cgroup"),
+      last: sys.SR_LAST || ""
+    };
 
     let foreignMetamodule = "";
     const metaTarget = String(sys.METAMOD_TARGET || sys.METAMOD || "").trim();
@@ -1138,6 +1191,7 @@ done
       selfDisabled,
       selfRemove,
       foreignMetamodule,
+      softReboot,
       externalCatalog,
       adbMountedDirs,
       adbScriptRefs,
@@ -1162,6 +1216,7 @@ done
     state.selfDisabled = parsed.selfDisabled;
     state.selfRemove = parsed.selfRemove;
     state.foreignMetamodule = parsed.foreignMetamodule;
+    state.softReboot = parsed.softReboot;
     state.externalCatalog = parsed.externalCatalog;
     state.adbMountedDirs = parsed.adbMountedDirs;
     state.adbScriptRefs = parsed.adbScriptRefs;
@@ -1174,6 +1229,41 @@ done
     renderModules();
     renderActiveMounts();
     renderHygiene();
+  }
+
+  function formatSoftRebootStatus(sr) {
+    const info = sr && typeof sr === "object"
+      ? sr
+      : { ready: true, reason: "ok", watchdog: "60s root-cgroup", last: "" };
+    let lastTag = "";
+    if (info.last) {
+      if (info.last.includes("[SOFT_REBOOT_OK]")) lastTag = " \u00b7 last OK";
+      else if (info.last.includes("[SOFT_REBOOT_RECOVERY]")) lastTag = " \u00b7 last recovered";
+      else if (info.last.includes("[SOFT_REBOOT_ABORT]")) lastTag = " \u00b7 last aborted";
+    }
+    if (!info.ready) {
+      return `Blocked \u00b7 ${info.reason || "pre-flight failed"}${lastTag}`;
+    }
+    return `Ready \u00b7 ${info.watchdog || "60s root-cgroup"}${lastTag}`;
+  }
+
+  function renderSoftRebootDialogStatus() {
+    const el = $("sr-dialog-status");
+    if (!el) return;
+    if (!state.bridgeOnline) {
+      el.className = "dialog-status mono is-muted";
+      el.textContent = "Pre-flight: root bridge offline";
+      return;
+    }
+    const sr = state.softReboot || { ready: true, reason: "ok", watchdog: "60s root-cgroup", last: "" };
+    const lastLine = sr.last ? "\nLast: " + sr.last : "";
+    if (sr.ready) {
+      el.className = "dialog-status mono";
+      el.textContent = `Pre-flight READY \u00b7 /system/bin non-nosuid \u00b7 watchdog: ${sr.watchdog}${lastLine}`;
+    } else {
+      el.className = "dialog-status mono is-blocked";
+      el.textContent = `Pre-flight BLOCKED \u00b7 ${sr.reason} (reconcile/detach runs before restart, or aborts safely)${lastLine}`;
+    }
   }
 
   function updateReconcileBanner() {
@@ -1272,6 +1362,8 @@ done
     setText("sys-android", sys.ANDROID || "--");
     setText("sys-abi", sys.ABI || "--");
     setText("sys-selinux", sys.SELINUX || "--");
+    setText("sys-softreboot", state.bridgeOnline ? formatSoftRebootStatus(state.softReboot) : "--");
+    renderSoftRebootDialogStatus();
     setText("sys-seccomp", sys.SECCOMP || "--");
     setText("sys-device", sys.MODEL || "--");
     setText("sys-zygisk", state.bridgeOnline ? detectZygiskProvider(state.modules, state.adbDirs, sys) : "--");
@@ -1405,8 +1497,6 @@ done
     };
     setChecked("cfg-manual-mode", state.config.MOUNT_MODE === "manual");
     setChecked("cfg-selinux-mirror", state.config.SELINUX_MIRROR !== "0");
-    setChecked("cfg-dir-mirror", state.config.DIR_MIRROR_INJECT !== "0");
-    setChecked("cfg-skip-zygisk", state.config.SKIP_ZYGISK_ONLY !== "0");
     setChecked("cfg-bootloop-guard", state.config.BOOTLOOP_GUARD !== "0");
     setChecked("cfg-protect-critical", state.config.PROTECT_CRITICAL_PATHS !== "0");
     setChecked("cfg-log-verbose", state.config.LOG_VERBOSE !== "0");
@@ -1806,8 +1896,6 @@ done
       `MOUNT_BACKEND=${backend}`,
       `MOUNT_MODE=${mode}`,
       `SELINUX_MIRROR=${flag("cfg-selinux-mirror", "1")}`,
-      `DIR_MIRROR_INJECT=${flag("cfg-dir-mirror", "1")}`,
-      `SKIP_ZYGISK_ONLY=${flag("cfg-skip-zygisk", "1")}`,
       `LOG_VERBOSE=${flag("cfg-log-verbose", "1")}`,
       `BOOTLOOP_GUARD=${flag("cfg-bootloop-guard", "1")}`,
       `PROTECT_CRITICAL_PATHS=${flag("cfg-protect-critical", "1")}`
@@ -2060,6 +2148,7 @@ done
     };
 
     const promptSoftReboot = () => {
+      renderSoftRebootDialogStatus();
       if (softRebootDialog && typeof softRebootDialog.showModal === "function") {
         softRebootDialog.showModal();
       } else if (window.confirm("Restart Android userspace (metamount.sh --soft-reboot with 60s auto-recovery watchdog) so newly mounted overlays take effect without resetting kernel boot_id?")) {
@@ -2284,6 +2373,7 @@ done
       detectZygiskProvider,
       resolveEffectiveBackend,
       formatMountBreakdown,
+      formatSoftRebootStatus,
       parseScanOutputData
     };
   }

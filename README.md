@@ -20,7 +20,7 @@
 
 ## About
 
-**UniMount** (`v2.6.3`) is a KernelSU metamodule based on **NanoMount**, written for **UniRoot** and compatible temporary/late-load or systemless root environments (KernelSU, KernelSU-Next, SukiSU, APatch, DFRoot, GhostLock).
+**UniMount** (`v2.6.4`) is a KernelSU metamodule based on **NanoMount**, written for **UniRoot** and compatible temporary/late-load or systemless root environments (KernelSU, KernelSU-Next, SukiSU, APatch, DFRoot, GhostLock).
 
 It is engineered around **soft-reboot reliability** and a **Universal Multi-Backend Mount Engine** (`MOUNT_BACKEND=auto|overlayfs|mirror_bind|tmpfs_bind|file_bind_only`): in `auto` mode, it prefers **tmpfs-staged read-only OverlayFS** (`ovstage`, non-`nosuid`) when supported by the kernel and falls back automatically to SELinux-mirrored minimal-ancestor directory composition (`mirror_bind`) and read-only file binds (`FILE_BIND`). Physical partitions are never remounted read-write, keeping Knox `0x0` intact across userspace soft reboots.
 
@@ -40,6 +40,7 @@ It is engineered around **soft-reboot reliability** and a **Universal Multi-Back
   - **`.replace` Opaque Directories & `c 0 0` Whiteouts:** Supports KernelSU/Magisk `.replace` marker files (omitting stock children in the replaced directory, logged as `[OPAQUE_DIR]`) and OverlayFS `c 0 0` character device whiteouts (hiding stock files, symlinks, or subdirectories, logged as `[WHITEOUT]`).
   - **Zero-Copy Large-File Stub Binds (`> 256 KB`):** In `DIR_MIRROR` (files `> 256 KB` and all stock executables) and `TMPFS_MIRROR` (all regular files), regular files inside mirrored directories are bind-mounted read-only onto 0-byte SELinux-labeled stub files rather than copied, eliminating `/data` storage bloat and flash wear for large APKs, shared libraries, and fonts.
   - **Unified First-Wins Priority & `[CONFLICT]` Telemetry:** Evaluates `modules.txt` priority order first in both `MOUNT_MODE=auto` and `MOUNT_MODE=manual` (`manual` restricts mounts strictly to listed IDs). Lower-priority collisions never overwrite higher-priority mounts and are recorded to `/dev/unimount_conflicts` and `/data/adb/unimount/conflicts.list`.
+  - **Automatic Uninstall Pruning (`metauninstall.sh`):** Implements KernelSU's metamodule uninstall hook to atomically remove uninstalled module IDs from `/data/adb/unimount/modules.txt`.
   - **SAR Symlink Routing:** Routes `$MOD/system/{vendor,product,system_ext,odm}` to real partition roots (`/{vendor,product,system_ext,odm}`) when `/system/<subpart>` is a symlink.
 - **Active Mount Ledger & Detach (`metamount.sh --unmount-all`):**
   - Mirrors active `DIR_MIRROR`, `TMPFS_MIRROR`, `OVERLAYFS`, and `FILE_BIND` entries between `/dev/unimount_active_mounts` (RAM, cleared on cold boot) and `/data/adb/unimount/active_mounts.list`.
@@ -47,10 +48,11 @@ It is engineered around **soft-reboot reliability** and a **Universal Multi-Back
 - **Safety Guards & Root-Cgroup Soft-Reboot Watchdog:**
   - **Single-Metamodule Check:** `customize.sh` aborts if another active `metamodule=1` package is installed or owns `/data/adb/metamodule`, and warns on standalone mount engines.
   - **Safe Mode & Bootloop Guard (`BOOTLOOP_GUARD=1`):** Skips mounts in Android/KSU Safe Mode or after 2 consecutive incomplete boots. Preserves active `.bypass_boot_id` on the same boot so WebUI surfaces the `Guard Bypassed` banner with one-tap **Reset & Mount**.
+  - **Soft-Reboot Pre-Flight (`metamount.sh --preflight`):** Lock-free, read-only audit verifying `/system/bin/app_process64` executability, non-`nosuid` `/system/bin` under SELinux `Enforcing`, `setprop`, active watchdog lock state, and root-cgroup/`setsid` availability (surfaced in `action.sh`, the Status tab, and the Soft Reboot confirmation dialog).
   - **Guarded Userspace Soft Reboot (`metamount.sh --soft-reboot`):** Pre-flight checks `/system/bin` for `nosuid`, detaches a 60-second watchdog into `setsid` + root cgroup (`/sys/fs/cgroup/cgroup.procs`) so `setprop ctl.restart zygote` cannot kill it, never uses `stop`/`start` (safe for foldable HWC displays), syncs namespaces via `--sync-ns` after recovery, and auto-detaches all mounts + restarts Zygote if `system_server` fails to stabilize.
   - **Critical Path & Sub-Mount Protection (`PROTECT_CRITICAL_PATHS=1`):** Blocks mounts over `/system/bin/init`, `/system/bin/linker*`, `/system/bin/app_process*`, `/system/bin/toybox`, `/system/bin/vold`, `*servicemanager`, SELinux policy directories (`*/etc/selinux/*`), partition roots, `/system/apex/*`, and directories with active non-UniMount child mounts.
   - **Fail-Closed SELinux Mirroring (`SELINUX_MIRROR=1`):** Mirrors target labels (`chcon` / `chcon -h`) and POSIX mode/UID/GID before mounting; skips targets whose labels cannot be applied while SELinux is `Enforcing`.
-- **Offline WebUI (`webroot/`):** Flat slate/periwinkle utility UI with a universal root bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Follow System / Light / Dark themes + optional KernelSU Monet dynamic color, primary **Soft reboot** action, PID 1 global mount & External/Script mount detection, accurate module role & mount-type classification, automatic live mount reconciliation on config/module toggle changes, mount-guarded `/data/adb` orphan inspection (`known_dirs.json` + live script-ref hints), and 4-tab Diagnostics viewer (`mount.log`, active ledger, `Conflicts`, `/proc/mounts`).
+- **Offline WebUI (`webroot/`):** Flat slate/periwinkle utility UI with a universal root bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Follow System / Light / Dark themes + optional KernelSU Monet dynamic color, primary **Soft reboot** action with live **Soft-reboot readiness** telemetry, PID 1 global mount & External/Script mount detection, accurate module role & mount-type classification, automatic live mount reconciliation on config/module toggle changes, mount-guarded `/data/adb` orphan inspection (`known_dirs.json` + live script-ref hints), and 4-tab Diagnostics viewer (`mount.log`, active ledger, `Conflicts`, `/proc/mounts`).
 
 ---
 
@@ -60,7 +62,8 @@ See [CHANGELOG.md](./CHANGELOG.md) for full release notes, commit history, and a
 
 | Release | `versionCode` | Commit | Package | Highlight |
 | :--- | :---: | :---: | :--- | :--- |
-| `v2.6.3` *(staging on `main`)* | `263` | `main` | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module/mount classification, and zero-false-orphan `/data/adb` Hygiene |
+| `v2.6.4` *(staging on `main`)* | `264` | `main` | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches & scanner fallback code |
+| `v2.6.3` | `263` | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module/mount classification, and zero-false-orphan `/data/adb` Hygiene |
 | `v2.6.1` | `261` | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & guard fixes |
 | `v2.6.0` | `260` | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteouts, zero-copy stub binds, conflict ledger, WebUI soft reboot & reconcile banner |
 | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(latest release)* | `250` | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass mirror engine, RAM mount ledger, `--unmount-all`, GPL-3.0 |
@@ -100,7 +103,8 @@ See [CHANGELOG.md](./CHANGELOG.md) for full release notes, commit history, and a
 │   ├── LICENSE                               # GNU General Public License v3.0
 │   ├── assets/banner.svg                     # README banner
 │   ├── customize.sh                          # Conflict-guarded installer & orphan cleanup
-│   ├── metamount.sh                          # Universal multi-backend mount & --unmount-all engine
+│   ├── metamount.sh                          # Universal mount, --preflight, --soft-reboot & --unmount-all engine
+│   ├── metauninstall.sh                      # KernelSU uninstall hook pruning modules.txt
 │   ├── post-fs-data.sh                       # Stale lock cleanup & config initialization
 │   ├── service.sh                            # Boot-ID tracked late-boot fallback
 │   ├── boot-completed.sh                     # Resets bootloop guard on clean boot
@@ -113,7 +117,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for full release notes, commit history, and a
 │       ├── app.js                            # Universal root bridge, live reconcile & hygiene logic
 │       └── known_dirs.json                   # Ecosystem /data/adb directory catalog
 └── unimount/
-    ├── config.conf                           # Runtime settings (MOUNT_BACKEND, MOUNT_MODE, etc.)
+    ├── config.conf                           # Runtime settings (6-key clean config)
     ├── modules.txt                           # Module ID priority order (auto) & whitelist (manual)
     ├── known_dirs.json                       # Optional user catalog overrides
     ├── active_mounts.list                    # Current-boot mount ledger
@@ -143,13 +147,13 @@ Settings live in `/data/adb/unimount/config.conf` and can be changed from the **
 | Variable | Default | Description |
 | :--- | :---: | :--- |
 | `MOUNT_BACKEND` | `auto` | `auto` (tmpfs-staged non-`nosuid` `overlayfs` when available -> `mirror_bind` fallback), `mirror_bind` (disk mirror + file bind), `tmpfs_bind` (RAM `tmpfs` mirror + stub binds, auto-fallback), `overlayfs` (read-only multi-`lowerdir` kernel overlay, auto-fallback), or `file_bind_only` (Pass-2 file binds only). |
-| `MOUNT_MODE` | `auto` | `auto` mounts all eligible overlay modules in sorted ID order; `manual` mounts only IDs in `modules.txt` in exact listed priority order. |
+| `MOUNT_MODE` | `auto` | `auto` mounts all eligible overlay modules (`modules.txt` pins first-wins conflict priority); `manual` mounts only IDs listed in `modules.txt` in exact order. |
 | `SELINUX_MIRROR` | `1` | Clones target SELinux labels (`chcon`, fail-closed under Enforcing) and POSIX permissions before binding. |
-| `DIR_MIRROR_INJECT` | `1` | Enables Pass 1 directory mirroring/overlaying for new files, directories, symlinks, `.replace` folders, and whiteouts (`0` forces `file_bind_only`). |
-| `SKIP_ZYGISK_ONLY` | `1` | Skips overlay scanning for modules without partition folders. |
 | `LOG_VERBOSE` | `1` | Logs each bind, mirror stage, skip, and unmount to `/data/adb/unimount/mount.log`. |
-| `BOOTLOOP_GUARD` | `1` | Bypasses mounts after 2 consecutive incomplete boots; resets on boot completion, 25s post-mount health check, or via WebUI. |
+| `BOOTLOOP_GUARD` | `1` | Bypasses mounts after 2 consecutive incomplete boots and arms the 60s root-cgroup soft-reboot auto-recovery watchdog; resets on boot completion, 25s post-mount health check, or via WebUI. |
 | `PROTECT_CRITICAL_PATHS` | `1` | Blocks mounts over `init`, `app_process*`, `toybox`, `toolbox`, `sh`, `surfaceflinger`, `audioserver`, `cameraserver`, `netd`, `wificond`, `vdc`, `linker*`, `vold`, `*servicemanager`, and SELinux policy directories. |
+
+*(Legacy pre-`v2.6.4` `DIR_MIRROR_INJECT=0` entries in existing `config.conf` files are still transparently mapped to `MOUNT_BACKEND=file_bind_only`.)*
 
 ---
 
@@ -161,10 +165,11 @@ Skip a specific module in `auto` mode without disabling it:
 touch /data/adb/modules/<module_id>/skip_unimount
 ```
 
-Reconcile mounts after changing `config.conf` or module flags, and optionally trigger a guarded userspace soft reboot (60s auto-recovery watchdog, preserving ephemeral root & kernel `boot_id`):
+Reconcile mounts, run a non-destructive soft-reboot readiness audit, and optionally trigger a guarded userspace soft reboot (60s root-cgroup auto-recovery watchdog, preserving ephemeral root & kernel `boot_id`):
 
 ```shell
 sh /data/adb/modules/unimount/metamount.sh
+sh /data/adb/modules/unimount/metamount.sh --preflight
 sh /data/adb/modules/unimount/metamount.sh --soft-reboot
 ```
 
@@ -178,7 +183,7 @@ sh /data/adb/modules/unimount/metamount.sh --unmount-all
 
 ## WebUI
 
-Open **KernelSU Manager -> Modules -> UniMount -> WebUI** to inspect system status, active mounts (`/dev/unimount_active_mounts`), file collisions (`/dev/unimount_conflicts`), select `MOUNT_BACKEND`, toggle `config.conf` options, trigger live mount reconciliation or a confirmed userspace soft reboot, manage per-module `modules.txt` / `skip_unimount` / `skip_mount` flags, remove orphaned `/data/adb` folders, and read or copy logs.
+Open **KernelSU Manager -> Modules -> UniMount -> WebUI** to inspect system status, live **Soft-reboot readiness**, active mounts (`/dev/unimount_active_mounts` + external script/APK mounts), file collisions (`/dev/unimount_conflicts`), select `MOUNT_BACKEND`, toggle `config.conf` options, trigger live mount reconciliation or a confirmed userspace soft reboot, manage per-module `modules.txt` / `skip_unimount` / `skip_mount` flags, remove orphaned `/data/adb` folders, and read or copy logs.
 
 To extend or override `/data/adb/<dir>` metadata without editing `webroot/known_dirs.json`, create `/data/adb/unimount/known_dirs.json`.
 

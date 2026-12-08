@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* UniMount v2.6.3 — Cool Slate & Periwinkle Utility Theme (Light/Dark/System + Monet) */
+/* UniMount v2.6.4 — Cool Slate & Periwinkle Utility Theme (Light/Dark/System + Monet) */
 
 @import url("https://mui.kernelsu.org/internal/colors.css");
 
@@ -690,27 +690,6 @@ a:focus-visible {
   line-height: 1.45;
 }
 
-.card-footer-note {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 14px 18px;
-  font-size: 12px;
-  color: var(--um-on-surface-muted);
-}
-
-.text-link {
-  color: var(--um-primary);
-  font-family: var(--um-font-ui);
-  font-weight: 600;
-  text-decoration: none;
-  width: fit-content;
-}
-
-.text-link:hover {
-  text-decoration: underline;
-}
-
 /* Material 3 Pill Switch */
 .switch {
   position: relative;
@@ -1259,6 +1238,29 @@ a:focus-visible {
   color: var(--um-on-surface-variant);
   line-height: 1.5;
   margin-bottom: 12px;
+}
+
+.dialog-status {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 9px 12px;
+  border-radius: var(--um-radius-sm);
+  background: var(--um-success-container);
+  color: var(--um-success);
+  border: 1px solid var(--um-divider);
+  margin-bottom: 10px;
+  word-break: break-word;
+}
+
+.dialog-status.is-blocked {
+  background: var(--um-error-container);
+  color: var(--um-on-error-container);
+  border-color: transparent;
+}
+
+.dialog-status.is-muted {
+  background: var(--um-surface-low);
+  color: var(--um-on-surface-variant);
 }
 
 .dialog-cmd {

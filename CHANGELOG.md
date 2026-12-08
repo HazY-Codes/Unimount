@@ -11,7 +11,9 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `v2.5.1` *(staging on `main`)* | `251` | 2026-11-23 | `main` | Local build | Flat Cool Slate & Periwinkle WebUI (3-mode theme + Monet), `grep -c` count fix, safe `config.conf` parser, deduplicated mount helpers, disclaimers |
+| `v2.6.3` *(staging on `main`)* | `263` | 2026-12-08 | `main` | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
+| `v2.6.1` | `261` | 2026-12-02 | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down mirror detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & bootloop-guard fixes |
+| `v2.6.0` | `260` | 2026-11-24 | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteout support, zero-copy large-file stub binds, unified priority & conflict ledger, WebUI soft reboot & reconcile banner |
 | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(latest, major)* | `250` | 2026-11-22 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass directory mirror engine, RAM mount ledger, `--unmount-all`, WebUI overhaul, GPL-3.0 |
 | [v2.4.4](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.4) | `244` | 2026-11-19 | [`f5cb122`](https://github.com/HazY-Codes/Unimount/commit/f5cb1220bb910c307b5d1c478e84f0ae666f2167) | [UniMount-v2.4.4-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.4/UniMount-v2.4.4-KSU-WebUI.zip) | Added `assets/banner.svg`, live GitHub badges, and README restructuring |
 | [v2.4.3](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.3) | `243` | 2026-11-19 | [`e13216b`](https://github.com/HazY-Codes/Unimount/commit/e13216b1920bcbda782ddb998b15b64928a75673) | [UniMount-v2.4.3-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.3/UniMount-v2.4.3-KSU-WebUI.zip) | Single-metamodule conflict guard, Safe Mode & bootloop circuit breaker, fail-closed SELinux verification |
@@ -34,18 +36,62 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 ## Detailed Release Notes
 
-### v2.5.1 *(Staging on `main`)*
+### v2.6.3 *(Staging on `main`)*
 
+- **Mount Detection Overhaul (`webroot/app.js`, `metamount.sh`):**
+  - Switched `SCAN_SCRIPT` and `/proc/mounts` diagnostics to read PID 1's global mount namespace (`/proc/1/mountinfo` / `/proc/1/mounts`) before falling back to `/proc/self/*`, preventing isolated WebUI namespaces from hiding active mounts.
+  - Fixed KPI vs Active Mounts ledger mismatch and OverlayFS/`TMPFS_MIRROR` double-counting by trusting authoritative 0-byte ledgers for the current boot and excluding internal `/unimount/mirror/` staging mountpoints during fallback scans.
+  - Added dedicated `===EXTERNAL_MOUNTS===` discovery to detect and display non-UniMount script/APK bind-mounts (e.g., Morphe/ReVanced APKs, Re-Malwack hosts binds) separately from UniMount-managed mounts with `EXTERNAL · Script/APK` badges.
+  - Updated `metamount.sh` `[SUMMARY]` telemetry to report exact per-type mount counts (`OVERLAYFS`, `DIR_MIRROR`, `TMPFS_MIRROR`, `FILE_BIND`), skipped literally-empty placeholder partition folders, and extended `check_soft_reboot_needed()` to cover RRO `*/overlay` and ancestor `etc/{permissions,sysconfig}` mirrors.
+- **Mount & Module Classification Fixes (`webroot/app.js`, `webroot/styles.css`):**
+  - Replaced the generic `Zygisk / Service` catch-all with accurate module roles: `Metamodule` (hiding self-sabotage toggles on `unimount`), non-empty partition overlays, `APK / Script Mount`, `Zygisk`, `Service / Script`, and `Standalone Dir` / `Orphan Data`.
+  - Separated per-module mount badges into exact UniMount mount breakdowns (`Mounted · 1 overlay`, `1 dir mirror`, `1 tmpfs mirror`, `2 binds`) vs `External Mount · N`, plus `Auto` / `Pinned` / `Whitelisted` / `Not whitelisted` indicators.
+  - Fixed `modules_update` scan collisions so pending updates no longer overwrite live installed module metadata, overlays, or flags.
+  - Hardened WebUI status hero (`Disabled`, `Removing`, `Stand-down`, alert icon when degraded), boot-ID-verified `ledger`/`conflicts` log views, `tail -n 500` cap on `mount.log`, `df -Ph` single-line storage parsing, and `buildUniMountExec()` so foreign metamodules are never invoked.
+- **Orphan Detection & `/data/adb` Hygiene Hardening (`webroot/app.js`, `webroot/known_dirs.json`, `customize.sh`):**
+  - Expanded `CORE_ADB_DIRS` (`sukisu`, `bin`, `backups`) and `webroot/known_dirs.json` (35 ecosystem directory mappings including `yukizygisk`, `vector`, `Re-Malwack`, `bindhosts`, `morphe`, `revanced`, `pif`, `shamiko`, `susfs4ksu`, `box`, `gs`, etc., with `matchSuffixes` support for `*-morphe`/`*-revanced`).
+  - Added live `===ADB_HINTS===` ownership detection (active mounts under `/data/adb/<dir>` and live `/data/adb/modules/*/*.sh` script references) plus a generic noise-token filter (`com`, `app`, `android`, etc.) to prevent false orphans and false matches.
+  - Distinguished **Confirmed Orphans** (red `Orphan` badge — known catalog dir whose module is absent) from **Unmatched** directories (amber `Unmatched` badge), sorted Hygiene rows (`Orphan` -> `Unmatched` -> `Active` -> `Core`) with `Owner:` / `Script:` / `Mounted` badges, and added active-mount deletion guards in both WebUI and `customize.sh`.
+
+### v2.6.1
+
+- **Soft-Reboot Reliability & Non-`nosuid` Tmpfs-Staged OverlayFS (`metamount.sh`):**
+  - **Tmpfs-Staged OverlayFS (`$MIRROR_ROOT/ovstage`):** `MOUNT_BACKEND=auto` now prefers read-only `overlayfs` when `/proc/filesystems` supports `overlay`, staging module deltas in a non-`nosuid` `tmpfs` (`ovstage`) so Samsung `f2fs` `inlinecrypt` partitions never reject `lowerdir=` with `EINVAL` and `/system/bin` never inherits `MNT_NOSUID` (fixing SELinux `init -> zygote` `zygote_exec` transition blocks during soft reboot).
+  - **Executable Bind-Mount Hardening in `mirror_bind`:** When falling back to `mirror_bind`, stock executables (`-x`, `*/bin/*`, `*/xbin/*`, and `*_exec:*` SELinux labels) are always bind-mounted read-only from stock partitions instead of copied onto `nosuid` `/data`, failing closed if an `*_exec` bind fails.
+  - **Top-Down Mirror Detach (`detach_mirror_target`):** Unmounts mirror roots before inner submounts so `/system/bin/toybox` is never unmounted onto a 0-byte stub (`ENOEXEC`).
+  - **Root-Cgroup-Detached Soft Reboot Watchdog (`--soft-reboot`, `--sync-ns`):** Pre-flight checks `/system/bin` for `nosuid`, detaches the 60-second watchdog into a new session (`setsid`) and root cgroup (`/sys/fs/cgroup/cgroup.procs`) so `setprop ctl.restart zygote` cannot SIGKILL it, gives WebUI 1 second grace before restarting Zygote (never calling `stop`/`start` to preserve foldable HWC displays), syncs mount namespaces via `--sync-ns` on recovery, and auto-detaches all mounts + restarts Zygote if `system_server` fails to stabilize.
+- **KernelSU / SukiSU Manager Banner & Icons (`banner.png`, `webroot/icon.png`, `module.prop`):**
+  - Added native raster `banner.png` (`1260x360` PNG) and `webroot/icon.png` (`256x256` PNG) and wired `banner=banner.png`, `actionIcon=webroot/icon.png`, and `webuiIcon=webroot/icon.png` in `module.prop` so Android `BitmapFactory`-based module cards render cleanly.
+- **Auto Mode, Bootloop Guard & WebUI Hardening (`boot-completed.sh`, `webroot/`):**
+  - Fixed `boot-completed.sh` silently clearing an active `.bypass_boot_id` on the same boot so WebUI accurately displays the `Guard Bypassed` banner with a one-tap **Reset & Mount** action.
+  - Promoted **Soft reboot** as the primary Status quick action, added a live Auto/Manual mode hint bar on the Modules tab, added `Auto`, `Removing`, and `Script / APK Mount` badges, dynamically labeled the per-module toggle `Priority pin` (Auto) vs `Whitelist` (Manual), and added automatic debounced mount reconciliation after config or module toggle changes.
+  - Hardened `webroot/app.js` and `webroot/styles.css`: fixed `guardBypassed` false positives when `.boot_fail_count >= 2` without `.bypass_boot_id`, serialized config/`modules.txt` writes (`enqueueWrite`, `.modules.$$.tmp`, safe newline append) with `scanSeq`-gated refreshes and queued follow-up reconciles, protected `/data/adb/{uniroot,dfroot,ghostlock}` in `CORE_ADB_DIRS`, increased `--soft-reboot` timeout to 20s with abort reason toasts, fixed `SCAN_SCRIPT`/`escapeHtml(0)`/`WHITELIST` comment edge cases, and added `select` focus styling.
+
+### v2.6.0
+
+- **Universal Multi-Backend Mount Engine (`MOUNT_BACKEND` in `config.conf`, `metamount.sh`, `customize.sh`, `post-fs-data.sh`):**
+  - Added `MOUNT_BACKEND=auto|mirror_bind|tmpfs_bind|overlayfs|file_bind_only` with **Ephemeral-First** `auto -> mirror_bind` resolution and runtime environment telemetry (`UniRoot`, `DFRoot`, `GhostLock`, `KernelSU`, `APatch`, `Magisk`, `early-boot` vs `late-load`).
+  - Added `tmpfs_bind` (`TMPFS_MIRROR`) RAM-backed composite directory mirrors with automatic per-directory fallback to disk `mirror_bind` when `tmpfs` mount or `Enforcing` SELinux `chcon` is rejected.
+  - Added `overlayfs` (`OVERLAYFS`) read-only multi-`lowerdir` kernel overlay mounts (`mount -t overlay overlay -o ro,lowerdir=...`) with automatic per-directory fallback to `mirror_bind` when the kernel lacks `overlay` support or a module uses `c 0 0` whiteouts / `.replace` opaque folders.
+  - Added `file_bind_only` stealth mode (skips Pass 1 directory mirroring and applies Pass 2 `FILE_BIND` mounts only).
+- **Audited Mount Engine & Ephemeral-Root Lifecycle Enhancements (`metamount.sh`, `service.sh`, `boot-completed.sh`):**
+  - **Recursive Mirror Bind (`rbind`) & Child Submount Verification:** Step 4 of `build_and_mount_mirror_anc` mounts composite mirrors with `mount -o rbind` and explicitly verifies/attaches every inner subdirectory and stub-file bind mount (`$INNER_BINDS`) onto the target partition (`remount,ro,bind`), rolling back cleanly if any child mount fails.
+  - **Global PID 1 & Live Userspace Mount Namespace Sync (`nsenter`):** Enforces execution inside PID 1's global mount namespace (`nsenter -t 1 -m`) and propagates late-load active mounts (and `--unmount-all` / reconcile detaches) into isolated `zygote`, `zygote64`, and `system_server` mount namespaces (`[NS_SYNC]`).
+  - **Late-Load `boot-completed.sh` Race Fix & Guarded `--soft-reboot` Watchdog:** Added `.lateload_guard_pending` so `boot-completed.sh` defers guard reset on ephemeral late-load sessions until the 25-second `system_server` watchdog completes, `service.sh` re-entry when active ledgers are empty, automatic framework/app reload detection (`.soft_reboot_needed`), and `metamount.sh --soft-reboot` with a 45-second `system_server` stability watchdog that auto-detaches overlays and recovers userspace on failure.
+  - **`.replace` Opaque Directories & `c 0 0` Whiteouts:** Added Pass 1 discovery and composition support for `.replace` marker files (`[OPAQUE_DIR]`) and character device whiteouts (`[WHITEOUT]`), hiding stock files, symlinks, and subdirectories cleanly.
+  - **Zero-Copy Large-File Stub Binds (`> 256 KB`):** Regular files `> 256 KB` inside `DIR_MIRROR` (and all regular files inside `TMPFS_MIRROR`) are bind-mounted read-only onto 0-byte SELinux-labeled stubs instead of copied, with safe unmount-before-unlink guards during multi-module composition.
+  - **Unified First-Wins Priority & Conflict Ledger:** Unified Pass 1 (`DIR_MIRROR`, `TMPFS_MIRROR`, `OVERLAYFS`) and Pass 2 (`FILE_BIND`) module evaluation order (`modules.txt` order in `manual` mode; sorted module IDs in `auto` mode) under first-wins priority, logging collisions to `[CONFLICT]`, `/data/adb/unimount/conflicts.list`, and `/dev/unimount_conflicts`.
 - **Shell Engine Refactor & Hardening (`metamount.sh`, `customize.sh`, `post-fs-data.sh`, `service.sh`, `boot-completed.sh`, `action.sh`, `uninstall.sh`):**
   - Added a `busybox awk` fallback shim (for KSU/APatch/Magisk) and pure POSIX `get_selinux_ctx` so scripts never fail when `/system/bin/awk` is absent.
   - Hardened `.lock` acquisition with atomic `mv` stale-lock reclamation, positive numeric PID validation, and PID-verified `EXIT`/`INT`/`TERM` trap cleanup that exits properly on signals.
   - Added active foreign-metamodule and `disable`/`remove` stand-down checks before creating runtime directories across `metamount.sh`, `post-fs-data.sh`, `service.sh`, `boot-completed.sh`, and `action.sh`.
   - Fixed a POSIX `grep -c ... || echo 0` bug that emitted a double zero (`0\n0`) when active mirror or bind counts were zero.
-  - Replaced `. "$CONF_DIR/config.conf"` sourcing with an EOF-safe `KEY=VALUE` parser (`load_config`) restricted to the 7 supported config keys.
+  - Replaced `. "$CONF_DIR/config.conf"` sourcing with an EOF-safe `KEY=VALUE` parser (`load_config`) restricted to the 8 supported config keys.
   - Consolidated duplicated `/proc/self/mountinfo` / `/proc/mounts` queries and unmount loops into shared `read_mount_table`, `umount_one`, and `umount_under_prefix` helpers, and verified `system_server` PID stability in the detached 25s late-load health check.
-- **WebUI Redesign (`webroot/`):**
+- **WebUI Redesign & Universal Controls (`webroot/`):**
   - Replaced blur/glass styling with a flat Cool Slate & Periwinkle utility interface featuring a status hero card, 2-column stat tiles, collapsible environment details (Android version, ABI list, Seccomp status), hairline-outlined behaviour cards with Material 3 switches, and a bottom navigation bar.
   - Added 3-mode theming (`System`, `Light`, `Dark`) with acyclic KernelSU Monet dynamic color binding (`localStorage` persisted) and top-bar theme cycling.
+  - Added a Universal Root Bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Mount Backend selector (`MOUNT_BACKEND`), live **Configuration changed -> Reconcile now** banner, late-load **Userspace soft reboot recommended** banner, confirmed userspace **Soft reboot** (`metamount.sh --soft-reboot` with 45s auto-recovery watchdog), per-module conflict badges & `Conflicts` filter chip, and a 4-tab Diagnostics viewer (`mount.log`, `Active ledger`, `Conflicts`, `/proc/mounts`).
   - Hardened `webroot/app.js`: added `busybox awk` fallback, `/proc/self/mountinfo` + full Safe Mode checks, newline padding after every `cat` in `SCAN_SCRIPT`, `errno` verification before success toasts, disabled root controls when offline, `grep --` option guards, and `ksuExec` timer cleanup.
 - **Documentation:**
   - Added `CHANGELOG.md` with Shizuku+-style release and commit tables, cleaned up `README.md`, and added explicit Responsibility and AI Assistance disclaimers.

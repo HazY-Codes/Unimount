@@ -1,7 +1,11 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk:/system/bin:/vendor/bin:$PATH"
-MODDIR=${0%/*}
+case "$0" in
+  */*) MODDIR=${0%/*} ;;
+  *) MODDIR=. ;;
+esac
+MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/unimount"
 CONF_DIR="/data/adb/unimount"
 
 # Stand down if UniMount is disabled/removed or another active metamodule owns /data/adb/metamodule
@@ -22,10 +26,15 @@ fi
 
 mkdir -p "$CONF_DIR"
 
-# Track execution per kernel boot_id instead of persistent mount.log presence
+# Track execution per kernel boot_id and re-mount if /dev ledger is absent (e.g., ephemeral root re-entry)
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "unknown")
 LAST_BOOT_ID=$(cat "$CONF_DIR/.last_mount_boot_id" 2>/dev/null || echo "")
+BYPASS_BOOT_ID=$(cat "$CONF_DIR/.bypass_boot_id" 2>/dev/null || echo "")
 
-if [ "$BOOT_ID" != "$LAST_BOOT_ID" ]; then
+if [ "$BOOT_ID" = "$BYPASS_BOOT_ID" ]; then
+  exit 0
+fi
+
+if [ "$BOOT_ID" != "$LAST_BOOT_ID" ] || [ ! -e /dev/unimount_active_mounts ]; then
   sh "$MODDIR/metamount.sh"
 fi

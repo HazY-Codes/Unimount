@@ -6,6 +6,15 @@
       "zygisk_lsposed",
       "zygisk_lspd",
       "riru_lsposed",
+      "lsposed",
+      "zygisk_vector",
+      "vector"
+    ]
+  },
+  "vector": {
+    "name": "Vector (LSPosed Fork)",
+    "role": "Vector framework config & scope database (/data/adb/vector)",
+    "expectedModIds": [
       "zygisk_vector",
       "vector"
     ]
@@ -36,6 +45,21 @@
       "zygisk_rezygisk"
     ]
   },
+  "brezygisk": {
+    "name": "BReZygisk",
+    "role": "BReZygisk runtime state (/data/adb/brezygisk)",
+    "expectedModIds": [
+      "brezygisk"
+    ]
+  },
+  "yukizygisk": {
+    "name": "YukiZygisk",
+    "role": "YukiZygisk runtime data & companion state (/data/adb/yukizygisk)",
+    "expectedModIds": [
+      "yukizygisk",
+      "yuki_zygisk"
+    ]
+  },
   "hybrid_mount": {
     "name": "Hybrid Mount",
     "role": "Hybrid Mount metamodule runtime state (/data/adb/hybrid_mount)",
@@ -52,6 +76,27 @@
       "magic_mount_rs"
     ]
   },
+  "mountify": {
+    "name": "Mountify",
+    "role": "Mountify overlay runtime state (/data/adb/mountify)",
+    "expectedModIds": [
+      "mountify"
+    ]
+  },
+  "nanomount": {
+    "name": "NanoMount",
+    "role": "NanoMount runtime state (/data/adb/nanomount)",
+    "expectedModIds": [
+      "nanomount"
+    ]
+  },
+  "nomount": {
+    "name": "NoMount",
+    "role": "NoMount runtime state (/data/adb/nomount)",
+    "expectedModIds": [
+      "nomount"
+    ]
+  },
   "tricky_store": {
     "name": "Tricky Store",
     "role": "Keystore certificate chain & BootHash spoofing config (/data/adb/tricky_store)",
@@ -66,6 +111,186 @@
     "expectedModIds": [
       "teesim",
       "tee_simulator"
+    ]
+  },
+  "pif": {
+    "name": "Play Integrity Fix / Fork",
+    "role": "Play Integrity attestation fingerprint & config (/data/adb/pif)",
+    "expectedModIds": [
+      "playintegrityfix",
+      "playintegrityfork",
+      "pif"
+    ]
+  },
+  "playintegrityfix": {
+    "name": "Play Integrity Fix",
+    "role": "Play Integrity Fix runtime config (/data/adb/playintegrityfix)",
+    "expectedModIds": [
+      "playintegrityfix",
+      "playintegrityfork",
+      "pif"
+    ]
+  },
+  "shamiko": {
+    "name": "Shamiko",
+    "role": "Shamiko denylist & hide state (/data/adb/shamiko)",
+    "expectedModIds": [
+      "zygisk_shamiko",
+      "shamiko"
+    ]
+  },
+  "susfs4ksu": {
+    "name": "SUSFS for KernelSU",
+    "role": "SUSFS mount & path hiding config (/data/adb/susfs4ksu)",
+    "expectedModIds": [
+      "susfs4ksu",
+      "susfs"
+    ]
+  },
+  "susfs": {
+    "name": "SUSFS",
+    "role": "SUSFS runtime config & binary state (/data/adb/susfs)",
+    "expectedModIds": [
+      "susfs4ksu",
+      "susfs"
+    ]
+  },
+  "gs": {
+    "name": "GS Quick Reload",
+    "role": "GS Quick Reload configuration and runtime state (/data/adb/gs)",
+    "expectedModIds": [
+      "gs_quick_reload"
+    ]
+  },
+  "Re-Malwack": {
+    "name": "Re-Malwack",
+    "role": "Re-Malwack hosts ad-blocker config & blocklists (/data/adb/Re-Malwack)",
+    "expectedModIds": [
+      "Re-Malwack",
+      "remalwack"
+    ]
+  },
+  "remalwack": {
+    "name": "Re-Malwack",
+    "role": "Re-Malwack hosts ad-blocker config & blocklists (/data/adb/remalwack)",
+    "expectedModIds": [
+      "Re-Malwack",
+      "remalwack"
+    ]
+  },
+  "bindhosts": {
+    "name": "bindhosts",
+    "role": "Systemless hosts manager data (/data/adb/bindhosts)",
+    "expectedModIds": [
+      "bindhosts",
+      "systemless_hosts"
+    ]
+  },
+  "morphe": {
+    "name": "Morphe APK Mounts",
+    "role": "Morphe patched APK bind-mount runtime data (/data/adb/morphe)",
+    "expectedModIds": [
+      "morphe"
+    ],
+    "matchSuffixes": [
+      "-morphe"
+    ]
+  },
+  "revanced": {
+    "name": "ReVanced / RVX APK Mounts",
+    "role": "ReVanced patched APK bind-mount runtime data (/data/adb/revanced)",
+    "expectedModIds": [
+      "revanced",
+      "rvx"
+    ],
+    "matchSuffixes": [
+      "-revanced",
+      "-rvx",
+      "-jhc"
+    ]
+  },
+  "rvx": {
+    "name": "RVX APK Mounts",
+    "role": "RVX patched APK bind-mount data (/data/adb/rvx)",
+    "expectedModIds": [
+      "rvx",
+      "revanced"
+    ],
+    "matchSuffixes": [
+      "-rvx",
+      "-revanced"
+    ]
+  },
+  "box": {
+    "name": "Box for Root",
+    "role": "Transparent proxy / sing-box / clash runtime data (/data/adb/box)",
+    "expectedModIds": [
+      "box_for_root",
+      "box4magisk",
+      "box_for_magisk",
+      "box"
+    ]
+  },
+  "box_bll": {
+    "name": "Box BLL",
+    "role": "Transparent proxy runtime data (/data/adb/box_bll)",
+    "expectedModIds": [
+      "box_bll",
+      "box_for_root"
+    ]
+  },
+  "ashlooper": {
+    "name": "AshLooper",
+    "role": "AshLooper bootloop protector state (/data/adb/ashlooper)",
+    "expectedModIds": [
+      "AshLooper",
+      "ashlooper"
+    ]
+  },
+  "hypercool": {
+    "name": "HyperCool",
+    "role": "HyperCool thermal & performance state (/data/adb/hypercool)",
+    "expectedModIds": [
+      "hypercool"
+    ]
+  },
+  "shellscaled": {
+    "name": "ShellScaled",
+    "role": "ShellScaled runtime configuration (/data/adb/shellscaled)",
+    "expectedModIds": [
+      "shellscaled"
+    ]
+  },
+  "kprofiles": {
+    "name": "KProfiles",
+    "role": "Kernel profile manager data (/data/adb/kprofiles)",
+    "expectedModIds": [
+      "KProfiles",
+      "kprofiles"
+    ]
+  },
+  "mmrl": {
+    "name": "MMRL",
+    "role": "MMRL package manager runtime data (/data/adb/mmrl)",
+    "expectedModIds": [
+      "mmrl",
+      "mmrl_install_tools"
+    ]
+  },
+  "ksuwebui": {
+    "name": "KSU WebUI Standalone",
+    "role": "KSU WebUI runtime cache (/data/adb/ksuwebui)",
+    "expectedModIds": [
+      "ksuwebui",
+      "webuix"
+    ]
+  },
+  "adaway": {
+    "name": "AdAway",
+    "role": "AdAway systemless hosts data (/data/adb/adaway)",
+    "expectedModIds": [
+      "adaway",
+      "hosts"
     ]
   }
 }

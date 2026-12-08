@@ -13,7 +13,7 @@
 
   <!-- Top Right Version Tag -->
   <text x="794" y="46" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace" font-size="11" letter-spacing="2.2" fill="#93B7FF">
-    KNOX 0x0 SAFE · v2.5.1
+    KNOX 0x0 SAFE · v2.6.3
   </text>
 
   <!-- Main Title & Subtitle -->
@@ -21,11 +21,11 @@
     UniMount
   </text>
   <text x="794" y="156" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace" font-size="16" letter-spacing="1.4" fill="#B5BCD0">
-    KernelSU Metamodule &amp; Directory Mirror Engine
+    KernelSU Metamodule &amp; Overlay Engine
   </text>
 
   <!-- Bottom Right Minimal Footer Meta -->
   <text x="794" y="204" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace" font-size="11.5" letter-spacing="1.2" fill="#848DA8">
-    SELINUX MIRRORED · SOFT-REBOOT READY · BUILT FOR UNIROOT
+    SELINUX MIRRORED · SOFT-REBOOT GUARDED · UNIROOT &amp; KSU
   </text>
 </svg>

@@ -11,7 +11,8 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `v2.6.4` *(staging on `main`)* | `264` | 2026-12-08 | `main` | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches, wrapper & scanner fallback code |
+| `v2.6.5` *(staging on `main`)* | `265` | 2026-12-15 | `main` | Local build | Live-device fixes: Zygisk module classification priority (`Vector-SRX`), app-package ownership detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `/data/system/packages.list`), and KSU `Pending Install` stub badge |
+| `v2.6.4` | `264` | 2026-12-08 | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches, wrapper & scanner fallback code |
 | `v2.6.3` | `263` | 2026-12-08 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
 | `v2.6.1` | `261` | 2026-12-02 | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down mirror detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & bootloop-guard fixes |
 | `v2.6.0` | `260` | 2026-11-24 | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteout support, zero-copy large-file stub binds, unified priority & conflict ledger, WebUI soft reboot & reconcile banner |
@@ -27,6 +28,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Commit | Linked Release | Date | Diff | Summary |
 | :--- | :--- | :---: | :---: | :--- |
+| [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | `v2.6.4` | 2026-12-08 | [`1105174...c674d94`](https://github.com/HazY-Codes/Unimount/compare/11051746393597ef5b69a98c5dcdd49bd7385837...c674d9422c7efe1e6f5d555d611328b1feb5456a) | `[v2.6.4] feat(soft-reboot,cleanup): add --preflight & metauninstall.sh, prune dead config/code` |
 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | `v2.6.3` | 2026-12-08 | [`v2.5.0...1105174`](https://github.com/HazY-Codes/Unimount/compare/v2.5.0...11051746393597ef5b69a98c5dcdd49bd7385837) | `[v2.6.3] fix(webui,engine): fix mount detection, classification, and orphan hygiene` |
 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) | 2026-11-22 | [`v2.4.4...v2.5.0`](https://github.com/HazY-Codes/Unimount/compare/v2.4.4...v2.5.0) | `[v2.5.0] feat(engine,webui): add 2-pass directory mirror engine, RAM mount ledger, M3 Expressive WebUI, and GPL-3.0 license` |
 | [`f5cb122`](https://github.com/HazY-Codes/Unimount/commit/f5cb1220bb910c307b5d1c478e84f0ae666f2167) | [v2.4.4](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.4) | 2026-11-19 | [`v2.4.3...v2.4.4`](https://github.com/HazY-Codes/Unimount/compare/v2.4.3...v2.4.4) | `[v2.4.4] docs(readme): add hero SVG banner, live GitHub badges, and typing tagline header` |
@@ -38,7 +40,16 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 ## Detailed Release Notes
 
-### v2.6.4 *(Staging on `main`)*
+### v2.6.5 *(Staging on `main`)*
+
+- **Real-Device Module Classification Fixes (`webroot/app.js`):**
+  - Prioritized `Zygisk` classification ahead of `isApkScript` / `mountedExternally` and stopped flagging companion `manager.apk`/`daemon.apk` files inside Zygisk modules (`zygisk/` present) as `__APKSCRIPT=1`, fixing `Vector-SRX` (`zygisk_vector`) so it renders as `Zygisk` + `External Mount · 1` instead of `APK / Script Mount`.
+  - Detected freshly-flashed KernelSU `update` stub directories (`__PENDING_STUB=1`) so unmerged pending modules display a clear `Pending Install` badge instead of a generic `Module` label.
+- **App-Package `/data/adb` Ownership Detection (`webroot/known_dirs.json`, `webroot/app.js`):**
+  - Added fast `/data/system/packages.list` package scanning (`PKG|<pkg>`, fallback `pm list packages -3`) to `===ADB_HINTS===` and `expectedPackages` support in `webroot/known_dirs.json` (36 entries, including `axeron` -> `frb.axeron.manager`, `mmrl`, `ksuwebui`, and `adaway`).
+  - App-owned `/data/adb` directories now display `Active` with an `App: <package>` badge in Hygiene (and are excluded from false standalone/orphan cards) while still catching genuinely uninstalled app directories as confirmed `Orphan`s.
+
+### v2.6.4
 
 - **Added — Soft-Reboot Pre-Flight & Live Readiness Telemetry (`metamount.sh`, `action.sh`, `webroot/`):**
   - Added read-only, lock-free `metamount.sh --preflight` (`preflight`) action verifying `/system/bin/app_process64` (or `app_process`) executability, non-`nosuid` `/system/bin` under SELinux `Enforcing`, `setprop`, active watchdog lock state, and `setsid` + writable root-cgroup detachment (`READY: ...` exit `0`, `BLOCKED: ...` exit `1`), automatically printed after mount reconciliation in `action.sh`.

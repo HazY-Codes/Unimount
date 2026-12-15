@@ -36,7 +36,7 @@ if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc
   fi
 fi
 
-VERSION="v2.6.4"
+VERSION="v2.6.5"
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=. ;;

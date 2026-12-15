@@ -269,12 +269,27 @@
       "kprofiles"
     ]
   },
+  "axeron": {
+    "name": "Axeron / AxManager",
+    "role": "AxManager plugin & daemon runtime state (/data/adb/axeron)",
+    "expectedModIds": [
+      "axeron",
+      "axmanager"
+    ],
+    "expectedPackages": [
+      "frb.axeron.manager"
+    ]
+  },
   "mmrl": {
     "name": "MMRL",
     "role": "MMRL package manager runtime data (/data/adb/mmrl)",
     "expectedModIds": [
       "mmrl",
       "mmrl_install_tools"
+    ],
+    "expectedPackages": [
+      "com.dergoogler.mmrl",
+      "com.dergoogler.mmrl.wx"
     ]
   },
   "ksuwebui": {
@@ -283,6 +298,10 @@
     "expectedModIds": [
       "ksuwebui",
       "webuix"
+    ],
+    "expectedPackages": [
+      "io.github.a13e300.ksuwebui",
+      "com.dergoogler.mmrl.wx"
     ]
   },
   "adaway": {
@@ -291,6 +310,9 @@
     "expectedModIds": [
       "adaway",
       "hosts"
+    ],
+    "expectedPackages": [
+      "org.adaway"
     ]
   }
 }

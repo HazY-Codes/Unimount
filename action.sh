@@ -8,7 +8,7 @@ esac
 MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/unimount"
 
 if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
-  echo "UniMount v2.6.4: Module is disabled or scheduled for removal."
+  echo "UniMount v2.6.5: Module is disabled or scheduled for removal."
   exit 0
 fi
 
@@ -18,14 +18,14 @@ if [ -L /data/adb/metamodule ] || [ -e /data/adb/metamodule ]; then
   if [ -n "$_meta_id" ] && [ "$_meta_id" != "unimount" ] && [ "$_meta_id" != "metamodule" ]; then
     if { [ -d "/data/adb/modules/$_meta_id" ] && [ ! -f "/data/adb/modules/$_meta_id/remove" ]; } || \
        { [ -d "$_meta_target" ] && [ ! -f "$_meta_target/remove" ]; }; then
-      echo "UniMount v2.6.4: Standing down because '$_meta_id' owns /data/adb/metamodule."
+      echo "UniMount v2.6.5: Standing down because '$_meta_id' owns /data/adb/metamodule."
       exit 0
     fi
   fi
 fi
 
 if [ ! -f "$MODDIR/metamount.sh" ]; then
-  echo "UniMount v2.6.4: metamount.sh not found in $MODDIR."
+  echo "UniMount v2.6.5: metamount.sh not found in $MODDIR."
   exit 1
 fi
 
@@ -33,12 +33,12 @@ sh "$MODDIR/metamount.sh"
 _rc=$?
 _status=$(grep -E '^\[(SUMMARY|SAFE_BYPASS|SAFE_MODE|SKIP|ABORT|ERROR)\]' /data/adb/unimount/mount.log 2>/dev/null | tail -n 1)
 if [ -n "$_status" ]; then
-  echo "UniMount v2.6.4: $_status"
+  echo "UniMount v2.6.5: $_status"
 else
-  echo "UniMount v2.6.4: Check WebUI or /data/adb/unimount/mount.log for status."
+  echo "UniMount v2.6.5: Check WebUI or /data/adb/unimount/mount.log for status."
 fi
 if [ "$_rc" -eq 0 ]; then
   _pf=$(sh "$MODDIR/metamount.sh" --preflight 2>/dev/null)
-  [ -n "$_pf" ] && echo "UniMount v2.6.4: Soft-reboot -> $_pf"
+  [ -n "$_pf" ] && echo "UniMount v2.6.5: Soft-reboot -> $_pf"
 fi
 exit "$_rc"

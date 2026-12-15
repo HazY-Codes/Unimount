@@ -20,7 +20,7 @@
 
 ## About
 
-**UniMount** (`v2.6.4`) is a KernelSU metamodule based on **NanoMount**, written for **UniRoot** and compatible temporary/late-load or systemless root environments (KernelSU, KernelSU-Next, SukiSU, APatch, DFRoot, GhostLock).
+**UniMount** (`v2.6.5`) is a KernelSU metamodule based on **NanoMount**, written for **UniRoot** and compatible temporary/late-load or systemless root environments (KernelSU, KernelSU-Next, SukiSU, APatch, DFRoot, GhostLock).
 
 It is engineered around **soft-reboot reliability** and a **Universal Multi-Backend Mount Engine** (`MOUNT_BACKEND=auto|overlayfs|mirror_bind|tmpfs_bind|file_bind_only`): in `auto` mode, it prefers **tmpfs-staged read-only OverlayFS** (`ovstage`, non-`nosuid`) when supported by the kernel and falls back automatically to SELinux-mirrored minimal-ancestor directory composition (`mirror_bind`) and read-only file binds (`FILE_BIND`). Physical partitions are never remounted read-write, keeping Knox `0x0` intact across userspace soft reboots.
 
@@ -52,7 +52,7 @@ It is engineered around **soft-reboot reliability** and a **Universal Multi-Back
   - **Guarded Userspace Soft Reboot (`metamount.sh --soft-reboot`):** Pre-flight checks `/system/bin` for `nosuid`, detaches a 60-second watchdog into `setsid` + root cgroup (`/sys/fs/cgroup/cgroup.procs`) so `setprop ctl.restart zygote` cannot kill it, never uses `stop`/`start` (safe for foldable HWC displays), syncs namespaces via `--sync-ns` after recovery, and auto-detaches all mounts + restarts Zygote if `system_server` fails to stabilize.
   - **Critical Path & Sub-Mount Protection (`PROTECT_CRITICAL_PATHS=1`):** Blocks mounts over `/system/bin/init`, `/system/bin/linker*`, `/system/bin/app_process*`, `/system/bin/toybox`, `/system/bin/vold`, `*servicemanager`, SELinux policy directories (`*/etc/selinux/*`), partition roots, `/system/apex/*`, and directories with active non-UniMount child mounts.
   - **Fail-Closed SELinux Mirroring (`SELINUX_MIRROR=1`):** Mirrors target labels (`chcon` / `chcon -h`) and POSIX mode/UID/GID before mounting; skips targets whose labels cannot be applied while SELinux is `Enforcing`.
-- **Offline WebUI (`webroot/`):** Flat slate/periwinkle utility UI with a universal root bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Follow System / Light / Dark themes + optional KernelSU Monet dynamic color, primary **Soft reboot** action with live **Soft-reboot readiness** telemetry, PID 1 global mount & External/Script mount detection, accurate module role & mount-type classification, automatic live mount reconciliation on config/module toggle changes, mount-guarded `/data/adb` orphan inspection (`known_dirs.json` + live script-ref hints), and 4-tab Diagnostics viewer (`mount.log`, active ledger, `Conflicts`, `/proc/mounts`).
+- **Offline WebUI (`webroot/`):** Flat slate/periwinkle utility UI with a universal root bridge (`window.ksu`, `window.apatch`, `window.$unimount`), Follow System / Light / Dark themes + optional KernelSU Monet dynamic color, primary **Soft reboot** action with live **Soft-reboot readiness** telemetry, PID 1 global mount & External/Script mount detection, accurate module role & mount-type classification, automatic live mount reconciliation on config/module toggle changes, mount- and app-package-guarded `/data/adb` orphan inspection (`known_dirs.json` + live script-ref + installed package hints), and 4-tab Diagnostics viewer (`mount.log`, active ledger, `Conflicts`, `/proc/mounts`).
 
 ---
 
@@ -62,7 +62,8 @@ See [CHANGELOG.md](./CHANGELOG.md) for full release notes, commit history, and a
 
 | Release | `versionCode` | Commit | Package | Highlight |
 | :--- | :---: | :---: | :--- | :--- |
-| `v2.6.4` *(staging on `main`)* | `264` | `main` | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches & scanner fallback code |
+| `v2.6.5` *(staging on `main`)* | `265` | `main` | Local build | Real-device fixes: Zygisk module classification priority (`Vector-SRX`), app-owned `/data/adb` detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `packages.list`), and KSU `Pending Install` stub recognition |
+| `v2.6.4` | `264` | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches & scanner fallback code |
 | `v2.6.3` | `263` | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module/mount classification, and zero-false-orphan `/data/adb` Hygiene |
 | `v2.6.1` | `261` | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & guard fixes |
 | `v2.6.0` | `260` | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteouts, zero-copy stub binds, conflict ledger, WebUI soft reboot & reconcile banner |

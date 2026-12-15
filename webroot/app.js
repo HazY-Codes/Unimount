@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.6.4";
-  const APP_VERSION_CODE = "264";
+  const APP_VERSION = "v2.6.5";
+  const APP_VERSION_CODE = "265";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];
@@ -229,7 +229,7 @@
   function resolveAdbDirMeta(dirName, installedModules, externalCatalog, runtimeHints) {
     if (Object.prototype.hasOwnProperty.call(CORE_ADB_DIRS, dirName)) {
       return Object.assign(
-        { matchedModuleId: null, isOrphan: false, status: "core", isMounted: false, orphanConfidence: "none" },
+        { matchedModuleId: null, matchedPackage: null, isOrphan: false, status: "core", isMounted: false, orphanConfidence: "none" },
         CORE_ADB_DIRS[dirName]
       );
     }
@@ -237,6 +237,7 @@
     const hints = runtimeHints && typeof runtimeHints === "object" ? runtimeHints : {};
     const mountedSet = hints.mountedDirs instanceof Set ? hints.mountedDirs : new Set();
     const scriptRefMap = hints.scriptRefs instanceof Map ? hints.scriptRefs : new Map();
+    const installedPkgs = hints.installedPackages instanceof Set ? hints.installedPackages : new Set();
 
     const isMounted = mountedSet.has(dirName);
     const scriptRefIds = scriptRefMap.get(dirName) || [];
@@ -250,6 +251,7 @@
 
     let matchedMod = null;
     let matchedByScript = false;
+    let matchedPackage = null;
 
     // 1. Live script reference from an installed module (empirical ownership)
     if (scriptRefIds.length > 0) {
@@ -257,7 +259,7 @@
       matchedByScript = true;
     }
 
-    // 2. Catalog expectedModIds & matchSuffixes
+    // 2. Catalog expectedModIds, matchSuffixes & expectedPackages (companion root apps)
     if (!matchedMod && catalogEntry) {
       if (Array.isArray(catalogEntry.expectedModIds)) {
         const expectedNorms = new Set(catalogEntry.expectedModIds.map(normalizeKey).filter(Boolean));
@@ -272,17 +274,20 @@
           return suffixes.some((sfx) => rid.endsWith(sfx));
         }) || null;
       }
+      if (!matchedMod && Array.isArray(catalogEntry.expectedPackages) && installedPkgs.size > 0) {
+        matchedPackage = catalogEntry.expectedPackages.find((pkg) => installedPkgs.has(pkg)) || null;
+      }
     }
 
     // 3. Exact normalized module ID or name match
-    if (!matchedMod && normDir) {
+    if (!matchedMod && !matchedPackage && normDir) {
       matchedMod = modList.find(
         (m) => normalizeKey(m.id) === normDir || normalizeKey(m.name) === normDir
       ) || null;
     }
 
     // 4. Non-noise token / delimiter prefix match (handles short dirs like "gs" -> "gs_quick_reload", "morphe" -> "com.agy-morphe")
-    if (!matchedMod && lowerDir.length >= 2 && !GENERIC_NOISE_TOKENS.has(lowerDir) && !GENERIC_NOISE_TOKENS.has(normDir)) {
+    if (!matchedMod && !matchedPackage && lowerDir.length >= 2 && !GENERIC_NOISE_TOKENS.has(lowerDir) && !GENERIC_NOISE_TOKENS.has(normDir)) {
       matchedMod = modList.find((m) => {
         const rawId = String(m.id || "").toLowerCase();
         const rawName = String(m.name || "").toLowerCase();
@@ -297,7 +302,7 @@
     }
 
     // 5. Substring match for longer non-noise names (>= 4 chars)
-    if (!matchedMod && normDir.length >= 4 && !GENERIC_NOISE_TOKENS.has(normDir)) {
+    if (!matchedMod && !matchedPackage && normDir.length >= 4 && !GENERIC_NOISE_TOKENS.has(normDir)) {
       matchedMod = modList.find((m) => {
         const nid = normalizeKey(m.id);
         const nname = normalizeKey(m.name);
@@ -306,7 +311,7 @@
       }) || null;
     }
 
-    const hasOwner = Boolean(matchedMod) || isMounted;
+    const hasOwner = Boolean(matchedMod) || Boolean(matchedPackage) || isMounted;
 
     if (catalogEntry) {
       const isCore = Boolean(catalogEntry.systemCore);
@@ -317,6 +322,7 @@
         expectedModIds: Array.isArray(catalogEntry.expectedModIds) ? catalogEntry.expectedModIds : [dirName],
         systemCore: isCore,
         matchedModuleId: matchedMod ? matchedMod.id : null,
+        matchedPackage,
         matchedByScript,
         isMounted,
         isOrphan,
@@ -333,6 +339,7 @@
         expectedModIds: [matchedMod.id],
         systemCore: false,
         matchedModuleId: matchedMod.id,
+        matchedPackage: null,
         matchedByScript,
         isMounted,
         isOrphan: false,
@@ -348,6 +355,7 @@
         expectedModIds: [dirName],
         systemCore: false,
         matchedModuleId: null,
+        matchedPackage: null,
         matchedByScript: false,
         isMounted: true,
         isOrphan: false,
@@ -362,6 +370,7 @@
       expectedModIds: [dirName],
       systemCore: false,
       matchedModuleId: null,
+      matchedPackage: null,
       matchedByScript: false,
       isMounted: false,
       isOrphan: true,
@@ -393,17 +402,20 @@
     if (Array.isArray(m.overlays) && m.overlays.length > 0) {
       return { kind: "overlay", label: m.overlays.join(" "), badgeClass: "badge-primary" };
     }
+    if (isZygiskModule(m)) {
+      return { kind: "zygisk", label: "Zygisk", badgeClass: "" };
+    }
     if (m.isApkScript) {
       return { kind: "apk_script", label: "APK / Script Mount", badgeClass: "badge-info" };
     }
     if (m.mountedExternally) {
       return { kind: "apk_script", label: "Script Mount", badgeClass: "badge-info" };
     }
-    if (isZygiskModule(m)) {
-      return { kind: "zygisk", label: "Zygisk", badgeClass: "" };
-    }
     if (m.hasScripts) {
       return { kind: "service", label: "Service / Script", badgeClass: "" };
+    }
+    if (m.isPendingStub) {
+      return { kind: "pending", label: "Pending Install", badgeClass: "badge-warn" };
     }
     return { kind: "module", label: "Module", badgeClass: "" };
   }
@@ -462,6 +474,7 @@
     adbDirs: [],
     adbMountedDirs: new Set(),
     adbScriptRefs: new Map(),
+    adbInstalledPackages: new Set(),
     bundledCatalog: {},
     externalCatalog: {},
     pendingUpdates: false,
@@ -744,15 +757,18 @@ for base in /data/adb/modules /data/adb/modules_update; do
     [ -n "$empty_overlays" ] && echo "__EMPTY_OVERLAYS=$empty_overlays"
     [ -f "$d/disable" ] && echo "__DISABLED=1"
     [ -f "$d/remove" ] && echo "__REMOVE=1"
+    [ -f "$d/update" ] && echo "__PENDING_STUB=1"
     [ -f "$d/skip_mount" ] && echo "__SKIP_MOUNT=1"
     [ -f "$d/skip_unimount" ] && echo "__SKIP_UNIMOUNT=1"
+    _is_zyg_dir=0
     if [ -d "$d/zygisk" ] || [ -d "$d/zygisk_lib" ]; then
       echo "__HAS_ZYGISK=1"
+      _is_zyg_dir=1
     fi
     if [ -f "$d/service.sh" ] || [ -f "$d/post-fs-data.sh" ] || [ -f "$d/post-mount.sh" ] || [ -f "$d/boot-completed.sh" ] || [ -f "$d/action.sh" ]; then
       echo "__HAS_SCRIPTS=1"
     fi
-    if [ -f "$d/nomount-only" ] || [ -f "$d/base.apk" ] || ls "$d"/*.apk >/dev/null 2>&1; then
+    if [ "$_is_zyg_dir" = "0" ] && { [ -f "$d/nomount-only" ] || [ -f "$d/base.apk" ] || ls "$d"/*.apk >/dev/null 2>&1; }; then
       echo "__APKSCRIPT=1"
     fi
     if [ -n "$_ledger_file" ] && [ -s "$_ledger_file" ] && awk -F'|' -v m="$mod_id" 'index("," $1 ",", "," m ",") > 0 { found=1; exit } END { exit !found }' "$_ledger_file" 2>/dev/null; then
@@ -793,6 +809,11 @@ if [ -n "$_mi_file" ]; then
       }
     }
   ' "$_mi_file" 2>/dev/null
+fi
+if [ -r /data/system/packages.list ]; then
+  awk '$2 >= 10000 && $1 != "" { print "PKG|" $1 }' /data/system/packages.list 2>/dev/null
+elif command -v pm >/dev/null 2>&1; then
+  pm list packages -3 2>/dev/null | sed 's/^package:/PKG|/'
 fi
 for item in /data/adb/*; do
   [ -d "$item" ] && [ ! -L "$item" ] || continue
@@ -988,10 +1009,13 @@ done
 
     const adbMountedDirs = new Set();
     const adbScriptRefs = new Map();
+    const adbInstalledPackages = new Set();
     for (const l of (sections.ADB_HINTS || [])) {
       const parts = l.split("|");
       if (parts[0] === "MOUNTED_ADB" && parts[1]) {
         adbMountedDirs.add(parts[1].trim());
+      } else if (parts[0] === "PKG" && parts[1]) {
+        adbInstalledPackages.add(parts[1].trim());
       } else if (parts[0] === "REF" && parts[1] && parts[2]) {
         const dname = parts[1].trim();
         const mid = parts[2].trim();
@@ -1039,6 +1063,7 @@ done
           path: baseDir + "/" + modId,
           isUpdatePending: isUpdate,
           isNewPending: isUpdate,
+          isPendingStub: false,
           overlays: [],
           emptyOverlays: [],
           isMetamodule: modId === "unimount",
@@ -1078,6 +1103,7 @@ done
           curMod.emptyOverlays = l.slice(17).trim().split(/\s+/).filter(Boolean);
         } else if (l === "__DISABLED=1") curMod.disabled = true;
         else if (l === "__REMOVE=1") curMod.remove = true;
+        else if (l === "__PENDING_STUB=1") curMod.isPendingStub = true;
         else if (l === "__SKIP_MOUNT=1") curMod.skipMount = true;
         else if (l === "__SKIP_UNIMOUNT=1") curMod.skipUnimount = true;
         else if (l === "__HAS_ZYGISK=1") curMod.hasZygisk = true;
@@ -1109,7 +1135,11 @@ done
     }
 
     const installedList = Array.from(modMap.values());
-    const runtimeHints = { mountedDirs: adbMountedDirs, scriptRefs: adbScriptRefs };
+    const runtimeHints = {
+      mountedDirs: adbMountedDirs,
+      scriptRefs: adbScriptRefs,
+      installedPackages: adbInstalledPackages
+    };
     const adbDirs = [];
     for (const l of (sections.ADB_DIRS || [])) {
       const [kind, name, target] = l.split("|");
@@ -1117,7 +1147,7 @@ done
       const meta = kind === "DIR" ? resolveAdbDirMeta(name, installedList, externalCatalog, runtimeHints) : null;
       adbDirs.push({ kind, name, target: target || "", meta });
 
-      if (kind === "DIR" && meta && !meta.systemCore && !meta.matchedModuleId && !modMap.has(name)) {
+      if (kind === "DIR" && meta && !meta.systemCore && !meta.matchedModuleId && !meta.matchedPackage && !modMap.has(name)) {
         const extCount = (perModMounts.get(name) || { external: 0 }).external;
         modMap.set(name, {
           id: name,
@@ -1128,6 +1158,7 @@ done
           path: "/data/adb/" + name,
           isUpdatePending: false,
           isNewPending: false,
+          isPendingStub: false,
           overlays: [],
           emptyOverlays: [],
           isMetamodule: false,
@@ -1195,6 +1226,7 @@ done
       externalCatalog,
       adbMountedDirs,
       adbScriptRefs,
+      adbInstalledPackages,
       adbDirs,
       modules,
       pendingUpdates: hasUpdatePending
@@ -1220,6 +1252,7 @@ done
     state.externalCatalog = parsed.externalCatalog;
     state.adbMountedDirs = parsed.adbMountedDirs;
     state.adbScriptRefs = parsed.adbScriptRefs;
+    state.adbInstalledPackages = parsed.adbInstalledPackages;
     state.adbDirs = parsed.adbDirs;
     state.modules = parsed.modules;
     state.pendingUpdates = parsed.pendingUpdates;
@@ -1596,7 +1629,7 @@ done
       if (m.conflictsWon && m.conflictsWon.length > 0) {
         badges.push(`<span class="badge badge-primary">${m.conflictsWon.length} override${m.conflictsWon.length > 1 ? "s" : ""}</span>`);
       }
-      if (m.isUpdatePending) {
+      if (m.isUpdatePending && cls.kind !== "pending") {
         const pVer = m.pendingVersion ? ` (${m.pendingVersion})` : "";
         badges.push(`<span class="badge badge-warn">Pending update${escapeHtml(pVer)}</span>`);
       }
@@ -1678,7 +1711,11 @@ done
       return;
     }
 
-    const runtimeHints = { mountedDirs: state.adbMountedDirs, scriptRefs: state.adbScriptRefs };
+    const runtimeHints = {
+      mountedDirs: state.adbMountedDirs,
+      scriptRefs: state.adbScriptRefs,
+      installedPackages: state.adbInstalledPackages
+    };
     const statusRank = { orphan: 0, unmatched: 1, active: 2, core: 3 };
     const items = state.adbDirs
       .filter((d) => d.kind === "DIR")
@@ -1710,6 +1747,8 @@ done
       if (meta.matchedModuleId) {
         const refPrefix = meta.matchedByScript ? "Script: " : "Owner: ";
         inlineBadges.push(`<span class="badge badge-info">${escapeHtml(refPrefix + meta.matchedModuleId)}</span>`);
+      } else if (meta.matchedPackage) {
+        inlineBadges.push(`<span class="badge badge-info">${escapeHtml("App: " + meta.matchedPackage)}</span>`);
       }
       if (isConfirmedOrphan) {
         inlineBadges.push(`<span class="badge badge-danger">Orphan</span>`);

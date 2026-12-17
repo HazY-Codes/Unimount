@@ -2,8 +2,8 @@
 
 Full release history, commit mapping, and artifact checksums for [HazY-Codes/Unimount](https://github.com/HazY-Codes/Unimount).
 
-> **Most recent major release — [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0)**
-> Two-pass minimal-ancestor directory mirror engine (`DIR_MIRROR_INJECT=1`), RAM-synced active mount ledger (`/dev/unimount_active_mounts`), lock-guarded `--unmount-all` detach, redesigned WebUI, and GNU GPL v3.0 license.
+> **Most recent release — [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6)**
+> Soft-reboot-focused KernelSU/UniRoot metamodule: tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup soft-reboot watchdog + `--preflight`, `metauninstall.sh` hook, PID 1 global mount & external script-mount detection, Zygisk & app-package `/data/adb` Hygiene, and clean 6-key config.
 
 ---
 
@@ -11,12 +11,13 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| `v2.6.5` *(staging on `main`)* | `265` | 2026-12-15 | `main` | Local build | Live-device fixes: Zygisk module classification priority (`Vector-SRX`), app-package ownership detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `/data/system/packages.list`), and KSU `Pending Install` stub badge |
+| [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) *(latest)* | `266` | 2026-12-17 | `main` | [UniMount-v2.6.6-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.6.6/UniMount-v2.6.6-KSU-WebUI.zip) | Published release package with attached KSU WebUI ZIP (includes all `v2.6.0`–`v2.6.5` soft-reboot, mount-detection, and Hygiene improvements) |
+| `v2.6.5` | `265` | 2026-12-15 | [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | Tag only | Live-device fixes: Zygisk module classification priority (`Vector-SRX`), app-package ownership detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `/data/system/packages.list`), and KSU `Pending Install` stub badge |
 | `v2.6.4` | `264` | 2026-12-08 | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches, wrapper & scanner fallback code |
 | `v2.6.3` | `263` | 2026-12-08 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
 | `v2.6.1` | `261` | 2026-12-02 | `main` | Local build | Soft-reboot reliability overhaul (tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup watchdog, top-down mirror detach), raster `banner.png` + `webroot/icon.png`, Auto-mode & bootloop-guard fixes |
 | `v2.6.0` | `260` | 2026-11-24 | `main` | Local build | Universal multi-backend engine (`MOUNT_BACKEND`), `.replace` & whiteout support, zero-copy large-file stub binds, unified priority & conflict ledger, WebUI soft reboot & reconcile banner |
-| [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(latest, major)* | `250` | 2026-11-22 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass directory mirror engine, RAM mount ledger, `--unmount-all`, WebUI overhaul, GPL-3.0 |
+| [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) *(major)* | `250` | 2026-11-22 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [UniMount-v2.5.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.5.0/UniMount-v2.5.0-KSU-WebUI.zip) | Two-pass directory mirror engine, RAM mount ledger, `--unmount-all`, WebUI overhaul, GPL-3.0 |
 | [v2.4.4](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.4) | `244` | 2026-11-19 | [`f5cb122`](https://github.com/HazY-Codes/Unimount/commit/f5cb1220bb910c307b5d1c478e84f0ae666f2167) | [UniMount-v2.4.4-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.4/UniMount-v2.4.4-KSU-WebUI.zip) | Added `assets/banner.svg`, live GitHub badges, and README restructuring |
 | [v2.4.3](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.3) | `243` | 2026-11-19 | [`e13216b`](https://github.com/HazY-Codes/Unimount/commit/e13216b1920bcbda782ddb998b15b64928a75673) | [UniMount-v2.4.3-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.3/UniMount-v2.4.3-KSU-WebUI.zip) | Single-metamodule conflict guard, Safe Mode & bootloop circuit breaker, fail-closed SELinux verification |
 | [v2.4.2](https://github.com/HazY-Codes/Unimount/releases/tag/v2.4.2) | `242` | 2026-11-19 | [`e799c6f`](https://github.com/HazY-Codes/Unimount/commit/e799c6fe384073e3d139f53651d2589cf4a6cc92) | [UniMount-v2.4.2-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.4.2/UniMount-v2.4.2-KSU-WebUI.zip) | Externalized `webroot/known_dirs.json` catalog, dynamic `/data/adb` resolver, expanded orphan cleanup |
@@ -28,6 +29,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Commit | Linked Release | Date | Diff | Summary |
 | :--- | :--- | :---: | :---: | :--- |
+| [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | `v2.6.5` | 2026-12-15 | [`c674d94...198df57`](https://github.com/HazY-Codes/Unimount/compare/c674d9422c7efe1e6f5d555d611328b1feb5456a...198df57b4d05643da09373c0ef989f2cd6588fd2) | `[v2.6.5] fix(webui,hygiene): fix Zygisk classification, add app-package dir ownership & pending stub badge` |
 | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | `v2.6.4` | 2026-12-08 | [`1105174...c674d94`](https://github.com/HazY-Codes/Unimount/compare/11051746393597ef5b69a98c5dcdd49bd7385837...c674d9422c7efe1e6f5d555d611328b1feb5456a) | `[v2.6.4] feat(soft-reboot,cleanup): add --preflight & metauninstall.sh, prune dead config/code` |
 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | `v2.6.3` | 2026-12-08 | [`v2.5.0...1105174`](https://github.com/HazY-Codes/Unimount/compare/v2.5.0...11051746393597ef5b69a98c5dcdd49bd7385837) | `[v2.6.3] fix(webui,engine): fix mount detection, classification, and orphan hygiene` |
 | [`630c741`](https://github.com/HazY-Codes/Unimount/commit/630c7419acad6b800eaa46c181d02e7b65b1b8cf) | [v2.5.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.5.0) | 2026-11-22 | [`v2.4.4...v2.5.0`](https://github.com/HazY-Codes/Unimount/compare/v2.4.4...v2.5.0) | `[v2.5.0] feat(engine,webui): add 2-pass directory mirror engine, RAM mount ledger, M3 Expressive WebUI, and GPL-3.0 license` |
@@ -40,7 +42,13 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 ## Detailed Release Notes
 
-### v2.6.5 *(Staging on `main`)*
+### [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) — 2026-12-17
+
+- **Immutable-Release Packaging Cut (`v2.6.6`, `versionCode=266`):**
+  - Published as a full GitHub Release with `UniMount-v2.6.6-KSU-WebUI.zip` attached via draft-upload-publish so immutable release verification covers the flashable archive.
+  - Bundles all `v2.6.0`–`v2.6.5` features and fixes: tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup soft-reboot watchdog + `--preflight`, `metauninstall.sh`, PID 1 mount & external script-mount detection, Zygisk/pending-stub classification, and `/data/system/packages.list` app-owned `/data/adb` Hygiene.
+
+### v2.6.5
 
 - **Real-Device Module Classification Fixes (`webroot/app.js`):**
   - Prioritized `Zygisk` classification ahead of `isApkScript` / `mountedExternally` and stopped flagging companion `manager.apk`/`daemon.apk` files inside Zygisk modules (`zygisk/` present) as `__APKSCRIPT=1`, fixing `Vector-SRX` (`zygisk_vector`) so it renders as `Zygisk` + `External Mount · 1` instead of `APK / Script Mount`.

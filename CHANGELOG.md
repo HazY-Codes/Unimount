@@ -2,8 +2,8 @@
 
 Full release history, commit mapping, and artifact checksums for [HazY-Codes/Unimount](https://github.com/HazY-Codes/Unimount).
 
-> **Most recent release — [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6)**
-> Soft-reboot-focused KernelSU/UniRoot metamodule: tmpfs-staged non-`nosuid` OverlayFS, 60s root-cgroup soft-reboot watchdog + `--preflight`, `metauninstall.sh` hook, PID 1 global mount & external script-mount detection, Zygisk & app-package `/data/adb` Hygiene, and clean 6-key config.
+> **Most recent release — [v2.7.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.0)**
+> Soft-reboot watchdog & telemetry hardening (`soft_reboot.history`, race-free lock PID, single-source `--preflight`), `ovstage` RAM headroom guard & Pass-1 ancestor dedup, expandable WebUI module inspector, safe backup-and-swap update merge, KernelSU `updateJson` OTA support, automated Immutable Release CI, and zero-dependency Node.js test suite.
 
 ---
 
@@ -11,7 +11,8 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) *(latest)* | `266` | 2026-12-17 | `main` | [UniMount-v2.6.6-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.6.6/UniMount-v2.6.6-KSU-WebUI.zip) | Published release package with attached KSU WebUI ZIP (includes all `v2.6.0`–`v2.6.5` soft-reboot, mount-detection, and Hygiene improvements) |
+| [v2.7.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.0) *(latest)* | `270` | 2026-12-20 | `main` | [UniMount-v2.7.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.7.0/UniMount-v2.7.0-KSU-WebUI.zip) | Soft-reboot history & watchdog hardening, single-source `--preflight`, `ovstage` RAM guard, Pass-1 dedup, module inspector, safe update merge, `updateJson` OTA + automated Immutable Release CI & Node.js unit tests |
+| [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) | `266` | 2026-12-17 | [`9fb5012`](https://github.com/HazY-Codes/Unimount/commit/9fb50120c2c9d58f80e3053df5028408eb2d5c40) | [UniMount-v2.6.6-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.6.6/UniMount-v2.6.6-KSU-WebUI.zip) | Published release package with attached KSU WebUI ZIP (includes all `v2.6.0`–`v2.6.5` soft-reboot, mount-detection, and Hygiene improvements) |
 | `v2.6.5` | `265` | 2026-12-15 | [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | Tag only | Live-device fixes: Zygisk module classification priority (`Vector-SRX`), app-package ownership detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `/data/system/packages.list`), and KSU `Pending Install` stub badge |
 | `v2.6.4` | `264` | 2026-12-08 | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | Local build | Soft-reboot `--preflight` audit + live WebUI readiness status, KernelSU `metauninstall.sh` hook, pruned dead/redundant config switches, wrapper & scanner fallback code |
 | `v2.6.3` | `263` | 2026-12-08 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | Local build | PID 1 global mount detection, separate External/Script mount tracking, accurate module & mount-type classification, zero-false-orphan `/data/adb` Hygiene (script-ref + live mount guards) |
@@ -29,6 +30,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Commit | Linked Release | Date | Diff | Summary |
 | :--- | :--- | :---: | :---: | :--- |
+| [`9fb5012`](https://github.com/HazY-Codes/Unimount/commit/9fb50120c2c9d58f80e3053df5028408eb2d5c40) | [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) | 2026-12-17 | [`198df57...9fb5012`](https://github.com/HazY-Codes/Unimount/compare/198df57b4d05643da09373c0ef989f2cd6588fd2...9fb50120c2c9d58f80e3053df5028408eb2d5c40) | `[v2.6.6] release: bump to v2.6.6 (266) for full release package` |
 | [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | `v2.6.5` | 2026-12-15 | [`c674d94...198df57`](https://github.com/HazY-Codes/Unimount/compare/c674d9422c7efe1e6f5d555d611328b1feb5456a...198df57b4d05643da09373c0ef989f2cd6588fd2) | `[v2.6.5] fix(webui,hygiene): fix Zygisk classification, add app-package dir ownership & pending stub badge` |
 | [`c674d94`](https://github.com/HazY-Codes/Unimount/commit/c674d9422c7efe1e6f5d555d611328b1feb5456a) | `v2.6.4` | 2026-12-08 | [`1105174...c674d94`](https://github.com/HazY-Codes/Unimount/compare/11051746393597ef5b69a98c5dcdd49bd7385837...c674d9422c7efe1e6f5d555d611328b1feb5456a) | `[v2.6.4] feat(soft-reboot,cleanup): add --preflight & metauninstall.sh, prune dead config/code` |
 | [`1105174`](https://github.com/HazY-Codes/Unimount/commit/11051746393597ef5b69a98c5dcdd49bd7385837) | `v2.6.3` | 2026-12-08 | [`v2.5.0...1105174`](https://github.com/HazY-Codes/Unimount/compare/v2.5.0...11051746393597ef5b69a98c5dcdd49bd7385837) | `[v2.6.3] fix(webui,engine): fix mount detection, classification, and orphan hygiene` |
@@ -41,6 +43,22 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 ---
 
 ## Detailed Release Notes
+
+### [v2.7.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.0) — 2026-12-20
+
+- **Soft-Reboot Watchdog & Telemetry Hardening (`metamount.sh`):**
+  - Eliminated the parent/child `.soft_reboot.lock/pid` overwrite race so the detached watchdog child owns its PID lock exclusively.
+  - Added durable 20-line rolling history (`/data/adb/unimount/soft_reboot.history`) recording elapsed recovery seconds, `init.svc.bootanim` completion, surviving `system_server` namespace mount count, post-restart `--preflight` status, and recovery `zygote` PID.
+- **Mount Engine Efficiency & RAM Safety (`metamount.sh`):**
+  - Added `register_mirror_candidate()` to deduplicate Pass-1 ancestors (`O(unique ancestors)`) before `has_child_submounts()`.
+  - Added `ovstage_has_ram_headroom()` checking `/proc/meminfo` `MemAvailable` (`>= 64 MB` floor, delta `<= 25%` of available RAM) before `tmpfs` `ovstage` staging, falling back cleanly per ancestor to `mirror_bind` and reporting fallback counts in `[SUMMARY]`.
+- **WebUI Single-Source Pre-Flight, Inspector & Safe Merge (`webroot/`):**
+  - Replaced duplicated pre-flight shell logic in `SCAN_SCRIPT` with direct `metamount.sh --preflight` invocation (`parsePreflightOutput()`), added on-demand **Check** and **Re-check** buttons, and added a 5th Diagnostics tab (`Soft-reboot`) reading `soft_reboot.history`.
+  - Added expandable per-module `<details class="mod-details">` inspector showing active UniMount & external mounts, full won/lost conflict lists, and lazy on-demand overlay file listing.
+  - Upgraded `modules_update` merging to atomic backup-and-swap preserving `skip_unimount`/`disable` flags and rolling back automatically if `mv` fails.
+- **Release Automation, OTA & Test Suite (`module.prop`, `action.sh`, `.github/workflows/`, `tests/webui.test.js`):**
+  - Added KernelSU Manager `updateJson` in `module.prop` and dynamic `VERSION` reading in `action.sh`.
+  - Added `.github/workflows/release.yml` (tag-triggered Immutable Release pipeline publishing ZIP + `SHA256SUMS.txt` + `update.json` via draft → upload → publish) and hardened `.github/workflows/audit.yml` with POSIX bashism, LF-only, cross-file version parity, and `node tests/webui.test.js` gates.
 
 ### [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) — 2026-12-17
 

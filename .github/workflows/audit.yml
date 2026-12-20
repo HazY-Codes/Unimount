@@ -25,16 +25,54 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Validate shell syntax
-        run: sh -n *.sh META-INF/com/google/android/update-binary
+      - name: Validate shell syntax, LF endings & POSIX hygiene
+        run: |
+          sh -n *.sh META-INF/com/google/android/update-binary
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
 
-      - name: Validate WebUI JavaScript & extracted SCAN_SCRIPT
+          sh_files = sorted(Path(".").glob("*.sh")) + [Path("META-INF/com/google/android/update-binary")]
+          for p in sh_files:
+              raw = p.read_bytes()
+              assert b"\r" not in raw, f"CRLF found in {p}"
+              for lineno, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+                  if line.lstrip().startswith("#"):
+                      continue
+                  assert not re.search(r'(^|[;&|\s])\[\[\s', line), f"Bashism [[ in {p}:{lineno}"
+                  assert not re.search(r'(^|[;&|\s])local\s+[A-Za-z_]', line), f"Bashism local in {p}:{lineno}"
+                  assert not re.search(r'(^|[;&|\s])function\s+[A-Za-z_]', line), f"Bashism function in {p}:{lineno}"
+                  assert not re.search(r'(^|[;&|\s])(stop|start)\s+zygote', line), f"Forbidden stop/start in {p}:{lineno}"
+                  assert not re.search(r'remount,rw\b', line), f"Forbidden RW remount in {p}:{lineno}"
+          print(f"Verified {len(sh_files)} POSIX shell scripts")
+          PY
+
+      - name: Validate WebUI JavaScript, extracted SCAN_SCRIPT & unit tests
         run: |
           node --check webroot/app.js
           node -e 'const a = require("./webroot/app.js"); process.stdout.write(a.SCAN_SCRIPT);' | sh -n
+          node tests/webui.test.js
 
-      - name: Validate WebUI directory catalog JSON
-        run: python3 -m json.tool webroot/known_dirs.json >/dev/null
+      - name: Validate WebUI directory catalog JSON & cross-file version parity
+        run: |
+          python3 -m json.tool webroot/known_dirs.json >/dev/null
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          mp = Path("module.prop").read_text(encoding="utf-8")
+          ver = re.search(r"^version=(.+)$", mp, re.M).group(1).strip()
+          code = re.search(r"^versionCode=(.+)$", mp, re.M).group(1).strip()
+
+          assert f'VERSION="{ver}"' in Path("metamount.sh").read_text(encoding="utf-8")
+          assert f"UniMount {ver} " in Path("customize.sh").read_text(encoding="utf-8")
+          app = Path("webroot/app.js").read_text(encoding="utf-8")
+          assert f'APP_VERSION = "{ver}"' in app and f'APP_VERSION_CODE = "{code}"' in app
+          assert f"Version: {ver} ({code})" in Path("webroot/index.html").read_text(encoding="utf-8")
+          assert f"UniMount {ver}" in Path("webroot/styles.css").read_text(encoding="utf-8")
+          assert f"KNOX 0x0 SAFE · {ver}" in Path("assets/banner.svg").read_text(encoding="utf-8")
+          print(f"Version parity verified: {ver} ({code})")
+          PY
 
       - name: Verify required module files
         run: |
@@ -57,7 +95,7 @@ jobs:
           from zipfile import ZIP_DEFLATED, ZipFile
 
           output = Path("UniMount-audit.zip")
-          excluded = {".git", ".github", ".agents", "UniMount-audit.zip"}
+          excluded = {".git", ".github", ".agents", "tests", "UniMount-audit.zip"}
 
           with ZipFile(output, "w", ZIP_DEFLATED) as archive:
               for path in sorted(Path(".").rglob("*")):

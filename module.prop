@@ -1,10 +1,11 @@
 id=unimount
 name=UniMount Metamodule
-version=v2.6.6
-versionCode=266
+version=v2.7.0
+versionCode=270
 author=HazY-Codes
 description=SELinux-mirrored mount orchestrator & KSU WebUI for UniRoot / KernelSU-Next (Knox 0x0 safe)
 metamodule=1
 banner=banner.png
 actionIcon=webroot/icon.png
 webuiIcon=webroot/icon.png
+updateJson=https://github.com/HazY-Codes/Unimount/releases/latest/download/update.json

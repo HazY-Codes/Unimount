@@ -78,7 +78,7 @@
               <span class="hero-pill hero-pill-danger" id="hero-pill-alert" style="display:none;">Bypassed</span>
             </div>
             <div class="hero-sub-row">
-              <span class="mono" id="hero-version">Version: v2.6.6 (266)</span>
+              <span class="mono" id="hero-version">Version: v2.7.0 (270)</span>
               <span class="hero-pill hero-pill-subtle" id="hero-pill-mode">Auto</span>
               <span class="hero-pill hero-pill-subtle" id="hero-pill-backend">overlayfs</span>
             </div>
@@ -201,7 +201,7 @@
               </div>
             </div>
 
-            <div class="info-row">
+            <div class="info-row info-row-action">
               <span class="info-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               </span>
@@ -209,6 +209,7 @@
                 <div class="info-label">Soft-reboot readiness</div>
                 <div class="info-value mono" id="sys-softreboot">--</div>
               </div>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-check-preflight" title="Run live metamount.sh --preflight">Check</button>
             </div>
 
             <!-- Collapsible extra details -->
@@ -492,9 +493,10 @@
         </div>
 
         <div class="outlined-card diag-card">
-          <div class="segmented-group segmented-group-4" id="log-view-tabs" role="tablist" aria-label="Log source">
+          <div class="segmented-group segmented-group-5" id="log-view-tabs" role="tablist" aria-label="Log source">
             <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-log-view="mountlog">mount.log</button>
-            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="ledger">Active ledger</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="srhistory">Soft-reboot</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="ledger">Ledger</button>
             <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="conflicts">Conflicts</button>
             <button type="button" class="seg-btn" role="tab" aria-selected="false" data-log-view="procmounts">/proc/mounts</button>
           </div>
@@ -559,6 +561,7 @@
       <div class="dialog-status mono is-muted" id="sr-dialog-status">Pre-flight: checking soft-reboot readiness...</div>
       <div class="dialog-cmd mono">sh /data/adb/modules/unimount/metamount.sh --soft-reboot</div>
       <div class="dialog-actions">
+        <button type="button" class="btn btn-outline" id="btn-dialog-recheck">Re-check</button>
         <button type="button" class="btn btn-outline" id="btn-cancel-soft-reboot">Cancel</button>
         <button type="button" class="btn btn-primary" id="btn-confirm-soft-reboot">Soft reboot</button>
       </div>

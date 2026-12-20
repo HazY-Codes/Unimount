@@ -1,0 +1,176 @@
+name: Release Immutable Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (must match module.prop version, e.g. v2.7.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  release:
+    name: Build, Verify & Publish Immutable Release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Validate scripts, WebUI tests & tag parity
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          sh -n *.sh META-INF/com/google/android/update-binary
+          node --check webroot/app.js
+          node -e 'const a = require("./webroot/app.js"); process.stdout.write(a.SCAN_SCRIPT);' | sh -n
+          node tests/webui.test.js
+          python3 -m json.tool webroot/known_dirs.json >/dev/null
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          tag = (os.environ.get("INPUT_TAG") or os.environ.get("REF_NAME") or "").strip()
+          mp = Path("module.prop").read_text(encoding="utf-8")
+          ver = re.search(r"^version=(.+)$", mp, re.M).group(1).strip()
+          assert tag == ver, f"Tag {tag!r} does not match module.prop version={ver!r}"
+          print(f"Release tag verified: {tag}")
+          PY
+
+      - name: Package ZIP, SHA256SUMS.txt & update.json
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+          tag = (os.environ.get("INPUT_TAG") or os.environ.get("REF_NAME") or "").strip()
+          repo = os.environ["REPO"]
+          mp = Path("module.prop").read_text(encoding="utf-8")
+          ver_code = int(re.search(r"^versionCode=(\d+)$", mp, re.M).group(1))
+
+          dist = Path("dist")
+          dist.mkdir(exist_ok=True)
+          zip_name = f"UniMount-{tag}-KSU-WebUI.zip"
+          zip_path = dist / zip_name
+          excluded = {".git", ".github", ".agents", "tests", "dist"}
+
+          with ZipFile(zip_path, "w", compression=ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(Path(".").rglob("*")):
+                  if not p.is_file() or any(part in excluded for part in p.parts) or p.suffix == ".zip":
+                      continue
+                  arc = p.as_posix().removeprefix("./")
+                  zi = ZipInfo(arc)
+                  zi.compress_type = ZIP_DEFLATED
+                  mode = 0o100755 if (p.suffix == ".sh" or p.name == "update-binary") else 0o100644
+                  zi.external_attr = (mode & 0xFFFF) << 16
+                  zf.writestr(zi, p.read_bytes())
+
+          with ZipFile(zip_path, "r") as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise RuntimeError(f"Corrupt ZIP entry: {bad}")
+
+          sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          (dist / "SHA256SUMS.txt").write_text(f"{sha256}  {zip_name}\n", encoding="utf-8")
+          update_json = {
+              "version": tag,
+              "versionCode": ver_code,
+              "zipUrl": f"https://github.com/{repo}/releases/download/{tag}/{zip_name}",
+              "changelog": f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md",
+          }
+          (dist / "update.json").write_text(json.dumps(update_json, indent=2) + "\n", encoding="utf-8")
+          print(f"Built {zip_name} ({zip_path.stat().st_size} bytes, SHA-256: {sha256})")
+          PY
+
+      - name: Publish Immutable Release (draft -> upload assets -> publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          from pathlib import Path
+
+          tok = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          tag = (os.environ.get("INPUT_TAG") or os.environ.get("REF_NAME") or "").strip()
+          sha = os.environ["COMMIT_SHA"]
+          dist = Path("dist")
+          zip_name = f"UniMount-{tag}-KSU-WebUI.zip"
+          sums = (dist / "SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+
+          def gh_req(method, url, body=None, content_type="application/json"):
+              headers = {
+                  "Authorization": f"Bearer {tok}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "unimount-release-workflow",
+              }
+              data = None
+              if body is not None:
+                  headers["Content-Type"] = content_type
+                  data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return resp.status, json.loads(resp.read().decode("utf-8"))
+
+          body_md = (
+              f"## UniMount {tag}\n\n"
+              f"Knox `0x0`-safe KernelSU / UniRoot metamodule & offline WebUI.\n\n"
+              f"- **Commit:** `{sha[:7]}`\n"
+              f"- **SHA-256:** `{sums}`\n"
+              f"- **Full Changelog:** [CHANGELOG.md](https://github.com/{repo}/blob/{tag}/CHANGELOG.md)\n"
+          )
+
+          # 1. Create DRAFT release first (required by GitHub Immutable Releases)
+          _, draft = gh_req(
+              "POST",
+              f"https://api.github.com/repos/{repo}/releases",
+              {
+                  "tag_name": tag,
+                  "target_commitish": sha,
+                  "name": f"UniMount {tag}",
+                  "body": body_md,
+                  "draft": True,
+                  "prerelease": False,
+              },
+          )
+          rel_id = draft["id"]
+          upload_base = draft["upload_url"].split("{")[0]
+
+          # 2. Upload all release assets to draft
+          assets = [
+              (zip_name, "application/zip"),
+              ("SHA256SUMS.txt", "text/plain"),
+              ("update.json", "application/json"),
+          ]
+          for fname, ctype in assets:
+              raw = (dist / fname).read_bytes()
+              gh_req("POST", f"{upload_base}?name={fname}", body=raw, content_type=ctype)
+              print(f"Uploaded {fname} ({len(raw)} bytes)")
+
+          # 3. Publish draft as Latest
+          _, pub = gh_req(
+              "PATCH",
+              f"https://api.github.com/repos/{repo}/releases/{rel_id}",
+              {"draft": False, "make_latest": "true"},
+          )
+          print(f"Published {tag}: {pub['html_url']} (immutable={pub.get('immutable')})")
+          PY

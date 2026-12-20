@@ -36,7 +36,7 @@ if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc
   fi
 fi
 
-VERSION="v2.6.6"
+VERSION="v2.7.0"
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=. ;;
@@ -44,6 +44,7 @@ esac
 MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/unimount"
 CONF_DIR="/data/adb/unimount"
 LOG_FILE="$CONF_DIR/mount.log"
+SR_HISTORY="$CONF_DIR/soft_reboot.history"
 MIRROR_ROOT="$CONF_DIR/mirror"
 OVSTAGE_ROOT="$MIRROR_ROOT/ovstage"
 MODULES_DIR="/data/adb/modules"
@@ -59,6 +60,7 @@ LARGE_FILE_BYTES=262144
 ELIGIBLE_TREES="$CONF_DIR/.mirror_trees.tmp"
 ORDERED_MODS="$CONF_DIR/.mirror_ordered_mods.tmp"
 CAND_ANCS="$CONF_DIR/.mirror_cand_ancs.tmp"
+SEEN_ANCS="$CONF_DIR/.mirror_seen_ancs.tmp"
 FINAL_ANCS="$CONF_DIR/.mirror_final_ancs.tmp"
 TOUCHED_DIRS="$CONF_DIR/.mirror_touched_dirs.tmp"
 OPAQUE_DIRS="$CONF_DIR/.mirror_opaque_dirs.tmp"
@@ -66,6 +68,7 @@ WHITEOUT_PATHS="$CONF_DIR/.mirror_whiteouts.tmp"
 CLAIMED_PATHS="$CONF_DIR/.mirror_claimed.tmp"
 INNER_BINDS="$CONF_DIR/.mirror_inner_binds.tmp"
 MIRRORED_ANCS="$CONF_DIR/.mirrored_ancs.tmp"
+FALLBACKS_FILE="$CONF_DIR/.mirror_fallbacks.tmp"
 
 if ! command -v awk >/dev/null 2>&1 && [ -n "$_UNIMOUNT_BB" ]; then
   awk() { "$_UNIMOUNT_BB" awk "$@"; }
@@ -110,6 +113,18 @@ log_msg() {
 
 log_verbose() {
   [ "$LOG_VERBOSE" = "1" ] && printf '%s\n' "$1" >> "$LOG_FILE"
+}
+
+append_sr_history() {
+  _sr_line="$1"
+  [ -n "$_sr_line" ] || return 0
+  printf '%s\n' "$_sr_line" >> "$SR_HISTORY" 2>/dev/null || return 0
+  _srh_tmp="$CONF_DIR/.sr_hist.$$.tmp"
+  if tail -n 20 "$SR_HISTORY" > "$_srh_tmp" 2>/dev/null; then
+    mv -f "$_srh_tmp" "$SR_HISTORY" 2>/dev/null || rm -f "$_srh_tmp" 2>/dev/null
+  else
+    rm -f "$_srh_tmp" 2>/dev/null
+  fi
 }
 
 if ! command -v awk >/dev/null 2>&1; then
@@ -774,12 +789,16 @@ soft_reboot_userspace() {
   _zyg_bin="/system/bin/app_process64"
   [ -e "$_zyg_bin" ] || _zyg_bin="/system/bin/app_process"
   if [ ! -s "$_zyg_bin" ] || [ ! -x "$_zyg_bin" ]; then
-    log_msg "[SOFT_REBOOT_ABORT] $_zyg_bin is missing or non-executable; refusing soft reboot to prevent freeze."
+    _abort_msg="[SOFT_REBOOT_ABORT] $(date '+%Y-%m-%d %H:%M:%S') $_zyg_bin is missing or non-executable; refusing soft reboot to prevent freeze."
+    log_msg "$_abort_msg"
+    append_sr_history "$_abort_msg"
     echo "UniMount $VERSION: Aborted soft reboot ($_zyg_bin is not executable)."
     exit 1
   fi
   if [ "$SELINUX_STATE" = "Enforcing" ] && target_has_nosuid "$_zyg_bin"; then
-    log_msg "[SOFT_REBOOT_ABORT] $_zyg_bin is backed by a nosuid mount under SELinux Enforcing; refusing soft reboot."
+    _abort_msg="[SOFT_REBOOT_ABORT] $(date '+%Y-%m-%d %H:%M:%S') $_zyg_bin is backed by a nosuid mount under SELinux Enforcing; refusing soft reboot."
+    log_msg "$_abort_msg"
+    append_sr_history "$_abort_msg"
     echo "UniMount $VERSION: Aborted soft reboot ($_zyg_bin is on a nosuid mount)."
     exit 1
   fi
@@ -800,6 +819,15 @@ _sr_wd_cleanup() {
     rm -rf "$SR_LOCK_DIR" 2>/dev/null
   fi
 }
+_sr_hist_append() {
+  printf '%s\n' "\$1" >> "$SR_HISTORY" 2>/dev/null || return 0
+  _sht="$CONF_DIR/.sr_hist.\$\$.tmp"
+  if tail -n 20 "$SR_HISTORY" > "\$_sht" 2>/dev/null; then
+    mv -f "\$_sht" "$SR_HISTORY" 2>/dev/null || rm -f "\$_sht" 2>/dev/null
+  else
+    rm -f "\$_sht" 2>/dev/null
+  fi
+}
 trap '' HUP INT TERM
 trap '_sr_wd_cleanup' EXIT
 
@@ -808,9 +836,12 @@ for _cg in /sys/fs/cgroup/cgroup.procs /dev/cgroup/cgroup.procs /acct/cgroup.pro
   [ -w "\$_cg" ] && echo "\$\$" > "\$_cg" 2>/dev/null || true
 done
 
+# Watchdog child owns .soft_reboot.lock/pid exclusively (no parent async overwrite race)
 if [ -d "$SR_LOCK_DIR" ] || mkdir -p "$SR_LOCK_DIR" 2>/dev/null; then
   echo "\$\$" > "$SR_LOCK_DIR/.pid.\$\$" 2>/dev/null && mv -f "$SR_LOCK_DIR/.pid.\$\$" "$SR_LOCK_DIR/pid" 2>/dev/null || true
 fi
+
+_sr_t0=\$(date +%s 2>/dev/null || echo 0)
 
 # Give WebUI bridge 1s to receive clean completion before Zygote restarts apps (ctl.restart preserves foldable displays)
 sleep 1
@@ -865,18 +896,56 @@ if [ -n "\$_new_ss_pid" ] && [ "\$_crash_count" -lt 2 ]; then
     sleep 1
     _bc_wait=\$((_bc_wait + 1))
   done
+  _ba_wait=0
+  _ba_state=\$(getprop init.svc.bootanim 2>/dev/null || echo "")
+  while [ "\$_ba_state" = "running" ] && [ "\$_ba_wait" -lt 6 ]; do
+    sleep 1
+    _ba_wait=\$((_ba_wait + 1))
+    _ba_state=\$(getprop init.svc.bootanim 2>/dev/null || echo "")
+  done
   sh "$MODDIR/metamount.sh" --sync-ns >/dev/null 2>&1 || true
+  _ns_mounts=0
+  if [ -r "/proc/\$_new_ss_pid/mountinfo" ]; then
+    _ns_mounts=\$(awk '
+      {
+        root = \$4; mp = \$5; fst = ""; msrc = ""; opts = ""
+        for (i = 6; i <= NF; i++) {
+          if (\$i == "-") { fst = \$(i + 1); msrc = \$(i + 2); opts = \$(i + 3); break }
+        }
+        if (mp ~ /\\/unimount\\/mirror\\// || mp ~ /^\\/data\\/adb\\//) next
+        if (root ~ /\\/unimount\\/mirror\\/(merged|ovstage)/ || (fst == "overlay" && opts ~ /\\/unimount\\/mirror\\/ovstage/) || (fst == "tmpfs" && msrc == "unimount_tmpfs")) c++
+      }
+      END { print c + 0 }
+    ' "/proc/\$_new_ss_pid/mountinfo" 2>/dev/null || echo 0)
+  fi
+  _post_pf="ok"
+  sh "$MODDIR/metamount.sh" --preflight >/dev/null 2>&1 || _post_pf="warn"
+  _sr_t1=\$(date +%s 2>/dev/null || echo 0)
+  _sr_dur="\$_elapsed"
+  if [ "\$_sr_t0" -gt 0 ] && [ "\$_sr_t1" -ge "\$_sr_t0" ]; then
+    _sr_dur=\$((_sr_t1 - _sr_t0))
+  fi
   echo "0" > "$CONF_DIR/.boot_fail_count"
   echo "$BOOT_ID" > "$CONF_DIR/.last_good_boot_id"
   rm -f "$CONF_DIR/.bypass_boot_id" "$CONF_DIR/.lateload_guard_pending" 2>/dev/null
-  printf '%s\n' "[SOFT_REBOOT_OK] \$(date '+%Y-%m-%d %H:%M:%S') Userspace soft reboot stabilized (system_server pid: \$_new_ss_pid)" >> "$LOG_FILE"
+  _ok_line="[SOFT_REBOOT_OK] \$(date '+%Y-%m-%d %H:%M:%S') Userspace soft reboot stabilized in \${_sr_dur}s (system_server: \$_new_ss_pid, bootanim: \${_ba_state:-n/a}, preflight: \$_post_pf, ns_mounts: \${_ns_mounts:-0})"
+  printf '%s\n' "\$_ok_line" >> "$LOG_FILE"
+  _sr_hist_append "\$_ok_line"
 elif [ "$BOOTLOOP_GUARD" = "1" ]; then
-  printf '%s\n' "[SOFT_REBOOT_RECOVERY] \$(date '+%Y-%m-%d %H:%M:%S') Userspace failed to stabilize after soft reboot (crashes: \$_crash_count); auto-detaching all UniMount mounts and restarting zygote!" >> "$LOG_FILE"
+  _rec_line="[SOFT_REBOOT_RECOVERY] \$(date '+%Y-%m-%d %H:%M:%S') Userspace failed to stabilize after soft reboot (crashes: \$_crash_count, elapsed: \${_elapsed}s); auto-detaching all UniMount mounts and restarting zygote!"
+  printf '%s\n' "\$_rec_line" >> "$LOG_FILE"
+  _sr_hist_append "\$_rec_line"
   echo "$BOOT_ID" > "$CONF_DIR/.bypass_boot_id"
   echo "2" > "$CONF_DIR/.boot_fail_count"
   rm -f "$CONF_DIR/.lateload_guard_pending" 2>/dev/null
   sh "$MODDIR/metamount.sh" --unmount-all >/dev/null 2>&1 || true
   setprop ctl.restart zygote 2>/dev/null || killall zygote zygote64 2>/dev/null || true
+  sleep 3
+  set -- \$(pidof zygote64 zygote 2>/dev/null)
+  _rec_zpid="\$1"
+  _rec_post="[SOFT_REBOOT_RECOVERY] \$(date '+%Y-%m-%d %H:%M:%S') Post-recovery zygote status: pid=\${_rec_zpid:-none}"
+  printf '%s\n' "\$_rec_post" >> "$LOG_FILE"
+  _sr_hist_append "\$_rec_post"
 fi
 _sr_wd_cleanup
 EOF
@@ -891,10 +960,6 @@ EOF
     "$_UNIMOUNT_BB" setsid /system/bin/sh "$_wd_script" </dev/null >/dev/null 2>&1 &
   else
     /system/bin/sh "$_wd_script" </dev/null >/dev/null 2>&1 &
-  fi
-  _wd_bg_pid=$!
-  if [ -n "$_wd_bg_pid" ] && [ -d "$SR_LOCK_DIR" ]; then
-    echo "$_wd_bg_pid" > "$SR_LOCK_DIR/.pid.$$" 2>/dev/null && mv -f "$SR_LOCK_DIR/.pid.$$" "$SR_LOCK_DIR/pid" 2>/dev/null || true
   fi
 
   echo "UniMount $VERSION: Soft reboot scheduled (1s grace + 60s root-cgroup recovery watchdog)."
@@ -1563,8 +1628,29 @@ while IFS= read -r mod_id; do
 done < "$ORDERED_MODS"
 
 # Pass 1: Minimal-ancestor directory mirror discovery and multi-module composition
+register_mirror_candidate() {
+  _rc_mod="$1"
+  _rc_anc="$2"
+  [ -n "$_rc_anc" ] || return 0
+  # Skip already-evaluated ancestors so read_mount_table / has_child_submounts runs O(unique ancestors) instead of O(files)
+  if grep -Fxq -- "$_rc_anc" "$SEEN_ANCS" 2>/dev/null; then
+    return 0
+  fi
+  printf '%s\n' "$_rc_anc" >> "$SEEN_ANCS"
+  if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_rc_anc"; then
+    log_msg "[BLOCKED] $_rc_mod -> $_rc_anc (critical system path protected)"
+    return 0
+  fi
+  if is_protected_container "$_rc_anc" || has_child_submounts "$_rc_anc"; then
+    log_msg "[BLOCKED_MIRROR] $_rc_mod -> $_rc_anc (active child sub-mount or protected container)"
+    return 0
+  fi
+  printf '%s\n' "$_rc_anc" >> "$CAND_ANCS"
+}
+
 discover_mirror_candidates() {
   [ -s "$ELIGIBLE_TREES" ] || return 0
+  : > "$SEEN_ANCS"
   while IFS='|' read -r _t_mod _t_src _t_dst; do
     [ -d "$_t_src" ] || continue
     find "$_t_src" \( -type f -o -type l -o -type d -o -type c \) 2>/dev/null | while IFS= read -r _entry; do
@@ -1589,15 +1675,7 @@ discover_mirror_candidates() {
         else
           _anc=$(find_deepest_ancestor "$_rep_dir")
         fi
-        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_anc"; then
-          log_msg "[BLOCKED] $_t_mod -> $_anc (critical system path protected)"
-          continue
-        fi
-        if is_protected_container "$_anc" || has_child_submounts "$_anc"; then
-          log_msg "[BLOCKED_MIRROR] $_t_mod -> $_anc (active child sub-mount or protected container)"
-          continue
-        fi
-        echo "$_anc" >> "$CAND_ANCS"
+        register_mirror_candidate "$_t_mod" "$_anc"
         continue
       fi
 
@@ -1611,15 +1689,7 @@ discover_mirror_candidates() {
           continue
         fi
         _anc=$(find_deepest_ancestor "$_dst_path")
-        if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_anc"; then
-          log_msg "[BLOCKED] $_t_mod -> $_anc (critical system path protected)"
-          continue
-        fi
-        if is_protected_container "$_anc" || has_child_submounts "$_anc"; then
-          log_msg "[BLOCKED_MIRROR] $_t_mod -> $_anc (active child sub-mount or protected container)"
-          continue
-        fi
-        echo "$_anc" >> "$CAND_ANCS"
+        register_mirror_candidate "$_t_mod" "$_anc"
         continue
       fi
 
@@ -1643,17 +1713,7 @@ discover_mirror_candidates() {
       fi
 
       _anc=$(find_deepest_ancestor "$_dst_path")
-      if [ "$PROTECT_CRITICAL_PATHS" = "1" ] && is_critical_path "$_anc"; then
-        log_msg "[BLOCKED] $_t_mod -> $_anc (critical system path protected)"
-        continue
-      fi
-
-      if is_protected_container "$_anc" || has_child_submounts "$_anc"; then
-        log_msg "[BLOCKED_MIRROR] $_t_mod -> $_anc (active child sub-mount or protected container)"
-        continue
-      fi
-
-      echo "$_anc" >> "$CAND_ANCS"
+      register_mirror_candidate "$_t_mod" "$_anc"
     done
   done < "$ELIGIBLE_TREES"
 }
@@ -1679,11 +1739,46 @@ prune_nested_ancestors() {
   done
 }
 
+ovstage_has_ram_headroom() {
+  _hr_anc="$1"
+  [ -r /proc/meminfo ] || return 0
+  _mem_avail_kb=$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo 2>/dev/null || echo "")
+  case "$_mem_avail_kb" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  # Require at least 64 MB available RAM and keep staged delta under 25% of MemAvailable
+  if [ "$_mem_avail_kb" -lt 65536 ]; then
+    log_msg "[WARN_OVERLAY] $_hr_anc: MemAvailable=${_mem_avail_kb}kB < 65536kB; skipping tmpfs ovstage"
+    return 1
+  fi
+  _delta_kb=0
+  while IFS='|' read -r _t_mod _t_src _t_dst; do
+    [ -n "$_t_src" ] && [ -n "$_t_dst" ] || continue
+    case "$_hr_anc" in
+      "$_t_dst"/*)
+        _mas="$_t_src/${_hr_anc#"$_t_dst/"}"
+        if [ -d "$_mas" ] && [ ! -L "$_mas" ]; then
+          _dk=$(du -sk "$_mas" 2>/dev/null | awk '{ print $1; exit }')
+          case "$_dk" in ''|*[!0-9]*) _dk=0 ;; esac
+          _delta_kb=$((_delta_kb + _dk))
+        fi
+        ;;
+    esac
+  done < "$ELIGIBLE_TREES"
+  _max_budget_kb=$((_mem_avail_kb / 4))
+  if [ "$_delta_kb" -gt "$_max_budget_kb" ] || [ $((_mem_avail_kb - _delta_kb)) -lt 65536 ]; then
+    log_msg "[WARN_OVERLAY] $_hr_anc: delta=${_delta_kb}kB exceeds safe tmpfs budget (${_max_budget_kb}kB of ${_mem_avail_kb}kB MemAvailable); falling back to mirror_bind"
+    return 1
+  fi
+  return 0
+}
+
 try_mount_overlayfs_anc() {
   _ov_anc="$1"
   _ov_anc_ctx="$2"
   grep -Eq '(^|[[:space:]])overlay$' /proc/filesystems 2>/dev/null || return 1
   case "$_ov_anc" in *:*) return 1 ;; esac
+  ovstage_has_ram_headroom "$_ov_anc" || return 1
 
   _ov_stage="$OVSTAGE_ROOT$_ov_anc"
   rollback_ovstage_anc "$_ov_anc"
@@ -1965,6 +2060,7 @@ build_and_mount_mirror_anc() {
       return 0
     fi
     log_msg "[FALLBACK_MIRROR] $_anc (overlayfs unavailable/rejected or whiteout present; falling back to mirror_bind)"
+    printf '%s|overlayfs\n' "$_anc" >> "$FALLBACKS_FILE"
   fi
 
   # Optional Tmpfs RAM mirror backend (auto-falls back to disk mirror_bind if mount or SELinux chcon is rejected)
@@ -1980,9 +2076,11 @@ build_and_mount_mirror_anc() {
       else
         umount_one "$_mirror_anc"
         log_msg "[FALLBACK_MIRROR] $_anc (tmpfs SELinux label rejected; falling back to disk mirror_bind)"
+        printf '%s|tmpfs_bind\n' "$_anc" >> "$FALLBACKS_FILE"
       fi
     else
       log_msg "[FALLBACK_MIRROR] $_anc (tmpfs mount rejected; falling back to disk mirror_bind)"
+      printf '%s|tmpfs_bind\n' "$_anc" >> "$FALLBACKS_FILE"
     fi
   fi
 
@@ -2515,6 +2613,8 @@ _tot_tmpfs_mirrors=$(count_ledger_type TMPFS_MIRROR)
 _tot_overlays=$(count_ledger_type OVERLAYFS)
 _tot_binds=$(count_ledger_type FILE_BIND)
 _tot_conflicts=$(wc -l < "$CONFLICTS_FILE" 2>/dev/null | tr -d ' ')
+_tot_fallbacks=0
+[ -s "$FALLBACKS_FILE" ] && _tot_fallbacks=$(wc -l < "$FALLBACKS_FILE" 2>/dev/null | tr -d ' ')
 echo "$BOOT_ID" > "$CONF_DIR/.last_mount_boot_id"
 
 if [ "${_tot_active:-0}" -eq 0 ]; then
@@ -2525,7 +2625,7 @@ if [ "${_tot_active:-0}" -eq 0 ]; then
   fi
 fi
 
-log_msg "[SUMMARY] Backend: $EFFECTIVE_BACKEND | Active: ${_tot_active:-0} (OVERLAYFS: ${_tot_overlays:-0}, DIR_MIRROR: ${_tot_dir_mirrors:-0}, TMPFS_MIRROR: ${_tot_tmpfs_mirrors:-0}, FILE_BIND: ${_tot_binds:-0}) | Conflicts: ${_tot_conflicts:-0} | Ledger: $DEV_LEDGER"
+log_msg "[SUMMARY] Backend: $EFFECTIVE_BACKEND | Active: ${_tot_active:-0} (OVERLAYFS: ${_tot_overlays:-0}, DIR_MIRROR: ${_tot_dir_mirrors:-0}, TMPFS_MIRROR: ${_tot_tmpfs_mirrors:-0}, FILE_BIND: ${_tot_binds:-0}) | Conflicts: ${_tot_conflicts:-0} | Fallbacks: ${_tot_fallbacks:-0} | Ledger: $DEV_LEDGER"
 log_msg "=== UniMount Complete ==="
 
 # Detached post-mount health check for late-load ephemeral root environments (cgroup-escaped + generation-tokenized)

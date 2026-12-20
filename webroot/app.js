@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.6.6";
-  const APP_VERSION_CODE = "266";
+  const APP_VERSION = "v2.7.0";
+  const APP_VERSION_CODE = "270";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];
@@ -592,64 +592,24 @@ if [ "$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] || [ "$(getprop ro.sy
 fi
 
 _selinux_cur=$(getenforce 2>/dev/null || echo Enforcing)
-_sr_bin="/system/bin/app_process64"
-[ -e "$_sr_bin" ] || _sr_bin="/system/bin/app_process"
-_sr_nosuid=0
-if [ -n "$_mi_file" ]; then
-  _U_ARG="$_sr_bin" awk '
-    BEGIN { tgt = ENVIRON["_U_ARG"] }
-    {
-      mp = $5
-      gsub(/\\\\040/, " ", mp); gsub(/\\\\011/, "\\t", mp); gsub(/\\\\134/, "\\\\", mp)
-      if (mp == tgt || mp == "/" || substr(tgt, 1, length(mp) + 1) == mp "/") {
-        if (length(mp) >= best_len) { best_len = length(mp); best_opts = $6 }
-      }
-    }
-    END { if (best_len > 0 && ("," best_opts ",") ~ /,nosuid,/) exit 0; exit 1 }
-  ' "$_mi_file" 2>/dev/null && _sr_nosuid=1
-fi
-_sr_cg=0
-for _cg in /sys/fs/cgroup/cgroup.procs /dev/cgroup/cgroup.procs /acct/cgroup.procs; do
-  if [ -w "$_cg" ]; then _sr_cg=1; break; fi
-done
-_sr_setsid=0
-if command -v setsid >/dev/null 2>&1 || { [ -n "$_UM_BB" ] && { "$_UM_BB" --list 2>/dev/null | grep -Fxq setsid || "$_UM_BB" setsid --help >/dev/null 2>&1; }; }; then
-  _sr_setsid=1
-fi
-if [ "$_sr_cg" = "1" ] && [ "$_sr_setsid" = "1" ]; then
-  _sr_watchdog="60s root-cgroup"
-elif [ "$_sr_cg" = "1" ]; then
-  _sr_watchdog="60s root-cgroup (no setsid)"
-elif [ "$_sr_setsid" = "1" ]; then
-  _sr_watchdog="60s detached"
+_sr_preflight=""
+_sr_mm=""
+if [ -f /data/adb/modules/unimount/metamount.sh ]; then
+  _sr_mm="/data/adb/modules/unimount/metamount.sh"
 else
-  _sr_watchdog="60s basic"
-fi
-_sr_ready=1
-_sr_reason="ok"
-if [ ! -s "$_sr_bin" ] || [ ! -x "$_sr_bin" ]; then
-  _sr_ready=0
-  _sr_reason="$_sr_bin not executable"
-elif ! command -v setprop >/dev/null 2>&1; then
-  _sr_ready=0
-  _sr_reason="setprop unavailable"
-elif [ "$_selinux_cur" = "Enforcing" ] && [ "$_sr_nosuid" = "1" ]; then
-  _sr_ready=0
-  _sr_reason="/system/bin has nosuid under Enforcing"
-elif [ -d /data/adb/unimount/.soft_reboot.lock ]; then
-  _sr_lpid=$(cat /data/adb/unimount/.soft_reboot.lock/pid 2>/dev/null)
-  case "$_sr_lpid" in
-    ''|0|*[!0-9]*) ;;
-    *)
-      if kill -0 "$_sr_lpid" 2>/dev/null; then
-        _sr_ready=0
-        _sr_reason="watchdog already active (pid $_sr_lpid)"
-      fi
-      ;;
+  _sr_mt=$(readlink -f /data/adb/metamodule 2>/dev/null || echo "")
+  case "$_sr_mt" in
+    */unimount) [ -f "$_sr_mt/metamount.sh" ] && _sr_mm="$_sr_mt/metamount.sh" ;;
   esac
 fi
+if [ -n "$_sr_mm" ]; then
+  _sr_preflight=$(sh "$_sr_mm" --preflight 2>/dev/null | tail -n 1)
+fi
 _sr_last=""
-if [ -r /data/adb/unimount/mount.log ]; then
+if [ -r /data/adb/unimount/soft_reboot.history ]; then
+  _sr_last=$(grep -E '^\\[SOFT_REBOOT_(OK|RECOVERY|ABORT)\\]' /data/adb/unimount/soft_reboot.history 2>/dev/null | tail -n 1)
+fi
+if [ -z "$_sr_last" ] && [ -r /data/adb/unimount/mount.log ]; then
   _sr_last=$(grep -E '^\\[SOFT_REBOOT_(OK|RECOVERY|ABORT)\\]' /data/adb/unimount/mount.log 2>/dev/null | tail -n 1)
 fi
 
@@ -678,9 +638,7 @@ echo "BOOTFAIL=$(cat /data/adb/unimount/.boot_fail_count 2>/dev/null || echo 0)"
 echo "GUARDBYPASSED=$_guard_bypassed"
 echo "SAFEMODE=$_safemode"
 echo "SOFTREBOOTNEEDED=$(cat /data/adb/unimount/.soft_reboot_needed 2>/dev/null || echo 0)"
-echo "SR_READY=$_sr_ready"
-echo "SR_REASON=$_sr_reason"
-echo "SR_WATCHDOG=$_sr_watchdog"
+echo "SR_PREFLIGHT=$_sr_preflight"
 echo "SR_LAST=$_sr_last"
 
 echo "===ACTIVE_MOUNTS==="
@@ -983,12 +941,14 @@ done
     const guardBypassed = cfg.BOOTLOOP_GUARD !== "0" && sys.GUARDBYPASSED === "1";
     const selfDisabled = sys.SELF_DISABLED === "1";
     const selfRemove = sys.SELF_REMOVE === "1";
-    const softReboot = {
-      ready: sys.SR_READY !== "0",
-      reason: sys.SR_REASON && sys.SR_REASON !== "ok" ? sys.SR_REASON : "ok",
-      watchdog: cfg.BOOTLOOP_GUARD === "0" ? "guard off" : (sys.SR_WATCHDOG || "60s root-cgroup"),
-      last: sys.SR_LAST || ""
-    };
+    const softReboot = sys.SR_PREFLIGHT
+      ? parsePreflightOutput(sys.SR_PREFLIGHT, sys.SR_LAST || "")
+      : {
+          ready: sys.SR_READY !== "0",
+          reason: sys.SR_REASON && sys.SR_REASON !== "ok" ? sys.SR_REASON : "ok",
+          watchdog: cfg.BOOTLOOP_GUARD === "0" ? "guard off" : (sys.SR_WATCHDOG || "60s root-cgroup"),
+          last: sys.SR_LAST || ""
+        };
 
     let foreignMetamodule = "";
     const metaTarget = String(sys.METAMOD_TARGET || sys.METAMOD || "").trim();
@@ -1264,6 +1224,24 @@ done
     renderHygiene();
   }
 
+  function parsePreflightOutput(rawLine, lastLine) {
+    const raw = String(rawLine || "").trim();
+    const last = String(lastLine || "").trim();
+    const wdMatch = raw.match(/watchdog=([^|]+)/);
+    const watchdog = wdMatch ? wdMatch[1].trim() : "60s root-cgroup";
+    if (!raw) {
+      return { ready: true, reason: "ok", watchdog, last };
+    }
+    if (raw.startsWith("READY:")) {
+      return { ready: true, reason: "ok", watchdog, last };
+    }
+    if (raw.startsWith("BLOCKED:")) {
+      const body = raw.slice("BLOCKED:".length).split("|")[0].trim();
+      return { ready: false, reason: body || "pre-flight failed", watchdog, last };
+    }
+    return { ready: false, reason: raw.slice(0, 96), watchdog, last };
+  }
+
   function formatSoftRebootStatus(sr) {
     const info = sr && typeof sr === "object"
       ? sr
@@ -1450,7 +1428,7 @@ done
 
     updateReconcileBanner();
 
-    ["btn-run-metamount", "btn-reconcile-now", "btn-soft-reboot", "btn-banner-soft-reboot", "btn-emergency-unmount", "btn-clear-log"].forEach((id) => {
+    ["btn-run-metamount", "btn-reconcile-now", "btn-soft-reboot", "btn-banner-soft-reboot", "btn-check-preflight", "btn-emergency-unmount", "btn-clear-log"].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = !state.bridgeOnline;
     });
@@ -1685,6 +1663,46 @@ done
             ${canDelete ? `<button type="button" class="btn btn-danger-outline btn-sm" data-delete-dir="${escapeAttr(m.id)}">Remove</button>` : ""}
           </div>`;
 
+      const modUmMounts = state.activeMounts.filter((entry) => Array.isArray(entry.mods) && entry.mods.includes(m.id));
+      const modExtMounts = state.externalMounts.filter((entry) => Array.isArray(entry.mods) && entry.mods.includes(m.id));
+      const modWon = Array.isArray(m.conflictsWon) ? m.conflictsWon : [];
+      const modLost = Array.isArray(m.conflictsLost) ? m.conflictsLost : [];
+      const canListFiles = m.sourceType === "module" && ((m.overlays && m.overlays.length > 0) || m.mounted) && isSafeModulePath(m.path, m.id);
+      const detailCount = modUmMounts.length + modExtMounts.length + modWon.length + modLost.length;
+      let detailsHtml = "";
+      if (detailCount > 0 || canListFiles) {
+        const sections = [];
+        if (modUmMounts.length > 0 || modExtMounts.length > 0) {
+          const rows = modUmMounts.map((entry) => `<li>[${escapeHtml(entry.type)}] ${escapeHtml(entry.dst)}</li>`)
+            .concat(modExtMounts.map((entry) => `<li>[EXT:${escapeHtml(entry.type)}] ${escapeHtml(entry.dst)}</li>`));
+          sections.push(`<div class="mod-detail-heading">Active mounts (${rows.length})</div><ul class="mod-detail-list">${rows.join("")}</ul>`);
+        }
+        if (modWon.length > 0) {
+          const rows = modWon.map((c) => `<li>${escapeHtml(c.path)} (shadowed ${escapeHtml(c.other)})</li>`);
+          sections.push(`<div class="mod-detail-heading">Conflicts won (${rows.length})</div><ul class="mod-detail-list">${rows.join("")}</ul>`);
+        }
+        if (modLost.length > 0) {
+          const rows = modLost.map((c) => `<li>${escapeHtml(c.path)} (shadowed by ${escapeHtml(c.other)})</li>`);
+          sections.push(`<div class="mod-detail-heading">Conflicts lost (${rows.length})</div><ul class="mod-detail-list">${rows.join("")}</ul>`);
+        }
+        if (canListFiles) {
+          sections.push(
+            `<button type="button" class="btn btn-tonal btn-sm" data-list-files="1" data-id="${escapeAttr(m.id)}" data-path="${escapeAttr(m.path)}">List overlay files</button>` +
+            `<pre class="mod-file-list" style="display:none;"></pre>`
+          );
+        }
+        const summaryParts = [];
+        if (modUmMounts.length + modExtMounts.length > 0) summaryParts.push(`${modUmMounts.length + modExtMounts.length} mount(s)`);
+        if (modWon.length + modLost.length > 0) summaryParts.push(`${modWon.length + modLost.length} conflict(s)`);
+        if (canListFiles && summaryParts.length === 0) summaryParts.push("overlay files");
+        detailsHtml = `
+          <details class="mod-details">
+            <summary>Inspect ${escapeHtml(summaryParts.join(" \u00b7 "))}</summary>
+            <div class="mod-detail-body">${sections.join("")}</div>
+          </details>
+        `;
+      }
+
       return `
         <article class="mod-card ${m.isOrphanCandidate && m.orphanConfidence === "confirmed" ? "is-orphan" : ""}">
           <div class="mod-head">
@@ -1695,6 +1713,7 @@ done
           <div class="badge-row">${badges.join("")}</div>
           <div class="mod-desc">${escapeHtml(m.description || "Installed module")}</div>
           ${conflictHtml}
+          ${detailsHtml}
           <div class="mod-path">${escapeHtml(m.path)}</div>
           ${controlsHtml}
         </article>
@@ -1835,6 +1854,9 @@ done
     } else if (mode === "conflicts") {
       const res = await ksuExec("_bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); _lbid=$(cat /data/adb/unimount/.last_mount_boot_id 2>/dev/null); if [ -s /dev/unimount_conflicts ]; then echo '# /dev/unimount_conflicts (path|winner|shadowed|backend)'; cat /dev/unimount_conflicts; elif [ -n \"$_bid\" ] && [ \"$_bid\" = \"$_lbid\" ] && [ -s /data/adb/unimount/conflicts.list ]; then echo '# /data/adb/unimount/conflicts.list (path|winner|shadowed|backend)'; cat /data/adb/unimount/conflicts.list; else echo 'No multi-module file conflicts recorded for this boot.'; fi");
       logEl.textContent = res.stdout || "No multi-module file conflicts recorded for this boot.";
+    } else if (mode === "srhistory") {
+      const res = await ksuExec("if [ -s /data/adb/unimount/soft_reboot.history ]; then echo '# /data/adb/unimount/soft_reboot.history (latest 20 runs)'; cat /data/adb/unimount/soft_reboot.history; elif [ -r /data/adb/unimount/mount.log ]; then _h=$(grep -E '\\[SOFT_REBOOT_(OK|RECOVERY|ABORT)\\]' /data/adb/unimount/mount.log 2>/dev/null | tail -n 20); if [ -n \"$_h\" ]; then echo '# soft-reboot entries from mount.log'; printf '%s\\n' \"$_h\"; else echo 'No soft-reboot history recorded yet.'; fi; else echo 'No soft-reboot history recorded yet.'; fi");
+      logEl.textContent = res.stdout || "No soft-reboot history recorded yet.";
     } else {
       const res = await ksuExec("if [ -r /data/adb/unimount/mount.log ]; then tail -n 500 /data/adb/unimount/mount.log; else echo 'mount.log is empty. Run metamount.sh from the Status tab to populate.'; fi");
       logEl.textContent = res.stdout || "mount.log is empty.";
@@ -2138,9 +2160,26 @@ done
         for d in /data/adb/modules_update/*; do
           if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
           id=$(basename "$d")
-          case "$id" in ''|.|..|unimount) continue ;; esac
-          rm -rf "/data/adb/modules/$id"
-          mv "$d" "/data/adb/modules/$id"
+          case "$id" in ''|.|..|unimount|*.bak.*) continue ;; esac
+          _dst="/data/adb/modules/$id"
+          _bak="/data/adb/modules/.$id.bak.$$"
+          rm -rf "$_bak" 2>/dev/null || true
+          if [ -d "$_dst" ]; then
+            mv "$_dst" "$_bak" || exit 1
+          fi
+          if mv "$d" "$_dst"; then
+            for _flag in skip_unimount disable; do
+              if [ -e "$_bak/$_flag" ] && [ ! -e "$_dst/$_flag" ]; then
+                touch "$_dst/$_flag" 2>/dev/null || true
+              fi
+            done
+            rm -rf "$_bak" 2>/dev/null || true
+          else
+            if [ -d "$_bak" ]; then
+              mv "$_bak" "$_dst" 2>/dev/null || true
+            fi
+            exit 1
+          fi
         done
       `;
       const res = await enqueueWrite(() => runRootAction(cmd, "Merged modules_update", 20000));
@@ -2169,8 +2208,27 @@ done
     const softRebootDialog = $("soft-reboot-dialog");
     const openSoftRebootBtn = $("btn-soft-reboot");
     const bannerSoftRebootBtn = $("btn-banner-soft-reboot");
+    const checkPreflightBtn = $("btn-check-preflight");
+    const dialogRecheckBtn = $("btn-dialog-recheck");
     const cancelSoftRebootBtn = $("btn-cancel-soft-reboot");
     const confirmSoftRebootBtn = $("btn-confirm-soft-reboot");
+
+    const runPreflightCheck = async (silentToast) => {
+      if (!state.bridgeOnline) {
+        if (!silentToast) showToast("Root bridge offline");
+        return;
+      }
+      if (!silentToast) showToast("Checking soft-reboot pre-flight...");
+      const res = await ksuExec(buildUniMountExec("--preflight"), 8000);
+      const rawLine = getLastOutputLine(res);
+      const prevLast = (state.softReboot && state.softReboot.last) || "";
+      state.softReboot = parsePreflightOutput(rawLine || (res.errno === 0 ? "READY: ok" : "BLOCKED: pre-flight failed"), prevLast);
+      setText("sys-softreboot", formatSoftRebootStatus(state.softReboot));
+      renderSoftRebootDialogStatus();
+      if (!silentToast) {
+        showToast(state.softReboot.ready ? "Pre-flight READY" : `Pre-flight BLOCKED: ${state.softReboot.reason}`);
+      }
+    };
 
     const runSoftReboot = async () => {
       showToast("Triggering guarded userspace soft reboot...");
@@ -2190,6 +2248,7 @@ done
       renderSoftRebootDialogStatus();
       if (softRebootDialog && typeof softRebootDialog.showModal === "function") {
         softRebootDialog.showModal();
+        runPreflightCheck(true);
       } else if (window.confirm("Restart Android userspace (metamount.sh --soft-reboot with 60s auto-recovery watchdog) so newly mounted overlays take effect without resetting kernel boot_id?")) {
         runSoftReboot();
       }
@@ -2197,6 +2256,8 @@ done
 
     if (openSoftRebootBtn) openSoftRebootBtn.addEventListener("click", promptSoftReboot);
     if (bannerSoftRebootBtn) bannerSoftRebootBtn.addEventListener("click", promptSoftReboot);
+    if (checkPreflightBtn) checkPreflightBtn.addEventListener("click", () => runPreflightCheck(false));
+    if (dialogRecheckBtn) dialogRecheckBtn.addEventListener("click", () => runPreflightCheck(false));
     if (cancelSoftRebootBtn && softRebootDialog) {
       cancelSoftRebootBtn.addEventListener("click", () => softRebootDialog.close());
     }
@@ -2358,6 +2419,40 @@ done
       }
     });
 
+    document.body.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-list-files]");
+      if (!btn) return;
+      const modId = btn.getAttribute("data-id") || "";
+      const modPath = btn.getAttribute("data-path") || "";
+      if (!isSafeModulePath(modPath, modId)) {
+        showToast("Blocked invalid module path");
+        return;
+      }
+      const outEl = btn.nextElementSibling;
+      if (!outEl || !outEl.classList.contains("mod-file-list")) return;
+      if (btn.dataset.loaded === "1") {
+        const hidden = outEl.style.display === "none";
+        outEl.style.display = hidden ? "block" : "none";
+        btn.textContent = hidden ? "Hide overlay files" : "List overlay files";
+        return;
+      }
+      if (!state.bridgeOnline) {
+        showToast("Root bridge offline");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Listing...";
+      const p = shellQuote(modPath);
+      const cmd = `for _sub in system vendor product system_ext odm prism optics; do [ -d ${p}/"$_sub" ] && find ${p}/"$_sub" \\( -type f -o -type l \\) 2>/dev/null; done | sed "s|^${modPath.replace(/[|&\\]/g, "\\$&")}||" | head -n 200`;
+      const res = await ksuExec(cmd, 8000);
+      btn.disabled = false;
+      const lines = (res.stdout || "").trim();
+      outEl.textContent = lines || "(no overlay files found)";
+      outEl.style.display = "block";
+      btn.dataset.loaded = "1";
+      btn.textContent = "Hide overlay files";
+    });
+
     document.querySelectorAll("#log-view-tabs .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("#log-view-tabs .seg-btn").forEach((b) => {
@@ -2412,6 +2507,7 @@ done
       detectZygiskProvider,
       resolveEffectiveBackend,
       formatMountBreakdown,
+      parsePreflightOutput,
       formatSoftRebootStatus,
       parseScanOutputData
     };

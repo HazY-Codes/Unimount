@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.7.0";
-  const APP_VERSION_CODE = "270";
+  const APP_VERSION = "v2.7.1";
+  const APP_VERSION_CODE = "271";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];
@@ -379,6 +379,16 @@
     };
   }
 
+  function isZygiskProviderModule(m) {
+    if (!m) return false;
+    const nid = normalizeKey(m.id);
+    const nname = normalizeKey(m.name);
+    return nid === "zygisksu" || nid.includes("zygisknext") || nid.includes("rezygisk") ||
+      nid.includes("neozygisk") || nid.includes("yukizygisk") || nid.includes("brezygisk") ||
+      nname.includes("zygisknext") || nname.includes("rezygisk") || nname.includes("neozygisk") ||
+      nname.includes("yukizygisk") || nname.includes("brezygisk");
+  }
+
   function isZygiskModule(m) {
     if (!m) return false;
     if (m.hasZygisk) return true;
@@ -387,37 +397,117 @@
     return nid.includes("zygisk") || nname.includes("zygisk") || nid === "zygisksu" || nid === "shamiko";
   }
 
+  function getModuleCapabilities(m, primaryKind) {
+    if (!m || m.sourceType === "standalone") return [];
+    const caps = [];
+    if (m.hasHosts) caps.push("Hosts");
+    if (m.hasWebUI && primaryKind !== "webui") caps.push("WebUI");
+    if (m.hasAction && primaryKind !== "webui") caps.push("Action");
+    if (m.hasSepolicy && primaryKind !== "sepolicy") caps.push("SEPolicy");
+    if (m.hasSysProp && primaryKind !== "sysprop") caps.push("SysProp");
+    if (m.hasBin) caps.push("CLI");
+    return caps;
+  }
+
   function classifyModule(m) {
-    if (!m) return { kind: "module", label: "Module", badgeClass: "" };
+    if (!m) return { kind: "module", label: "Module", badgeClass: "", capabilities: [] };
     if (m.sourceType === "standalone") {
       return {
         kind: "standalone",
         label: m.orphanConfidence === "confirmed" ? "Orphan Data" : "Standalone Dir",
-        badgeClass: "badge-warn"
+        badgeClass: "badge-warn",
+        capabilities: []
       };
     }
     if (m.isMetamodule || m.id === "unimount") {
-      return { kind: "metamodule", label: "Metamodule", badgeClass: "badge-primary" };
+      return {
+        kind: "metamodule",
+        label: "Metamodule",
+        badgeClass: "badge-primary",
+        capabilities: getModuleCapabilities(m, "metamodule")
+      };
     }
     if (Array.isArray(m.overlays) && m.overlays.length > 0) {
-      return { kind: "overlay", label: m.overlays.join(" "), badgeClass: "badge-primary" };
+      return {
+        kind: "overlay",
+        label: "Overlay \u00b7 " + m.overlays.join(" "),
+        badgeClass: "badge-primary",
+        capabilities: getModuleCapabilities(m, "overlay")
+      };
+    }
+    if (isZygiskProviderModule(m)) {
+      return {
+        kind: "zygisk_provider",
+        label: "Zygisk Provider",
+        badgeClass: "badge-primary",
+        capabilities: getModuleCapabilities(m, "zygisk_provider")
+      };
     }
     if (isZygiskModule(m)) {
-      return { kind: "zygisk", label: "Zygisk", badgeClass: "" };
+      return {
+        kind: "zygisk",
+        label: "Zygisk",
+        badgeClass: "badge-info",
+        capabilities: getModuleCapabilities(m, "zygisk")
+      };
     }
     if (m.isApkScript) {
-      return { kind: "apk_script", label: "APK / Script Mount", badgeClass: "badge-info" };
+      return {
+        kind: "apk_script",
+        label: "APK / Script Mount",
+        badgeClass: "badge-info",
+        capabilities: getModuleCapabilities(m, "apk_script")
+      };
     }
     if (m.mountedExternally) {
-      return { kind: "apk_script", label: "Script Mount", badgeClass: "badge-info" };
+      return {
+        kind: "apk_script",
+        label: "Script Mount",
+        badgeClass: "badge-info",
+        capabilities: getModuleCapabilities(m, "apk_script")
+      };
     }
-    if (m.hasScripts) {
-      return { kind: "service", label: "Service / Script", badgeClass: "" };
+    if (m.hasBootScripts || (m.hasScripts && !m.hasAction)) {
+      return {
+        kind: "service",
+        label: "Daemon / Service",
+        badgeClass: "",
+        capabilities: getModuleCapabilities(m, "service")
+      };
+    }
+    if (m.hasSysProp) {
+      return {
+        kind: "sysprop",
+        label: "System Prop",
+        badgeClass: "",
+        capabilities: getModuleCapabilities(m, "sysprop")
+      };
+    }
+    if (m.hasSepolicy) {
+      return {
+        kind: "sepolicy",
+        label: "SEPolicy",
+        badgeClass: "",
+        capabilities: getModuleCapabilities(m, "sepolicy")
+      };
+    }
+    if (m.hasWebUI || m.hasAction) {
+      return {
+        kind: "webui",
+        label: m.hasWebUI && m.hasAction ? "WebUI / Action" : (m.hasWebUI ? "WebUI" : "Action"),
+        badgeClass: "",
+        capabilities: getModuleCapabilities(m, "webui")
+      };
     }
     if (m.isPendingStub) {
-      return { kind: "pending", label: "Pending Install", badgeClass: "badge-warn" };
+      return { kind: "pending", label: "Pending Install", badgeClass: "badge-warn", capabilities: [] };
     }
-    return { kind: "module", label: "Module", badgeClass: "" };
+    return {
+      kind: "module",
+      label: "Module",
+      badgeClass: "",
+      capabilities: getModuleCapabilities(m, "module")
+    };
   }
 
   function detectZygiskProvider(modules, adbDirs, sys) {
@@ -723,9 +813,19 @@ for base in /data/adb/modules /data/adb/modules_update; do
       echo "__HAS_ZYGISK=1"
       _is_zyg_dir=1
     fi
-    if [ -f "$d/service.sh" ] || [ -f "$d/post-fs-data.sh" ] || [ -f "$d/post-mount.sh" ] || [ -f "$d/boot-completed.sh" ] || [ -f "$d/action.sh" ]; then
+    if [ -f "$d/service.sh" ] || [ -f "$d/post-fs-data.sh" ] || [ -f "$d/post-mount.sh" ] || [ -f "$d/boot-completed.sh" ]; then
+      echo "__HAS_BOOT_SCRIPTS=1"
       echo "__HAS_SCRIPTS=1"
     fi
+    if [ -f "$d/action.sh" ]; then
+      echo "__HAS_ACTION=1"
+      echo "__HAS_SCRIPTS=1"
+    fi
+    [ -d "$d/webroot" ] && echo "__HAS_WEBUI=1"
+    [ -f "$d/sepolicy.rule" ] && echo "__HAS_SEPOLICY=1"
+    [ -f "$d/system.prop" ] && echo "__HAS_SYSPROP=1"
+    [ -d "$d/bin" ] && echo "__HAS_BIN=1"
+    [ -f "$d/system/etc/hosts" ] && echo "__HAS_HOSTS=1"
     if [ "$_is_zyg_dir" = "0" ] && { [ -f "$d/nomount-only" ] || [ -f "$d/base.apk" ] || ls "$d"/*.apk >/dev/null 2>&1; }; then
       echo "__APKSCRIPT=1"
     fi
@@ -941,14 +1041,10 @@ done
     const guardBypassed = cfg.BOOTLOOP_GUARD !== "0" && sys.GUARDBYPASSED === "1";
     const selfDisabled = sys.SELF_DISABLED === "1";
     const selfRemove = sys.SELF_REMOVE === "1";
-    const softReboot = sys.SR_PREFLIGHT
-      ? parsePreflightOutput(sys.SR_PREFLIGHT, sys.SR_LAST || "")
-      : {
-          ready: sys.SR_READY !== "0",
-          reason: sys.SR_REASON && sys.SR_REASON !== "ok" ? sys.SR_REASON : "ok",
-          watchdog: cfg.BOOTLOOP_GUARD === "0" ? "guard off" : (sys.SR_WATCHDOG || "60s root-cgroup"),
-          last: sys.SR_LAST || ""
-        };
+    const softReboot = parsePreflightOutput(sys.SR_PREFLIGHT || "", sys.SR_LAST || "");
+    if (!sys.SR_PREFLIGHT && cfg.BOOTLOOP_GUARD === "0") {
+      softReboot.watchdog = "guard off";
+    }
 
     let foreignMetamodule = "";
     const metaTarget = String(sys.METAMOD_TARGET || sys.METAMOD || "").trim();
@@ -1029,6 +1125,13 @@ done
           isMetamodule: modId === "unimount",
           hasZygisk: false,
           hasScripts: false,
+          hasBootScripts: false,
+          hasAction: false,
+          hasWebUI: false,
+          hasSepolicy: false,
+          hasSysProp: false,
+          hasBin: false,
+          hasHosts: false,
           disabled: false,
           remove: false,
           skipMount: false,
@@ -1068,6 +1171,13 @@ done
         else if (l === "__SKIP_UNIMOUNT=1") curMod.skipUnimount = true;
         else if (l === "__HAS_ZYGISK=1") curMod.hasZygisk = true;
         else if (l === "__HAS_SCRIPTS=1") curMod.hasScripts = true;
+        else if (l === "__HAS_BOOT_SCRIPTS=1") curMod.hasBootScripts = true;
+        else if (l === "__HAS_ACTION=1") curMod.hasAction = true;
+        else if (l === "__HAS_WEBUI=1") curMod.hasWebUI = true;
+        else if (l === "__HAS_SEPOLICY=1") curMod.hasSepolicy = true;
+        else if (l === "__HAS_SYSPROP=1") curMod.hasSysProp = true;
+        else if (l === "__HAS_BIN=1") curMod.hasBin = true;
+        else if (l === "__HAS_HOSTS=1") curMod.hasHosts = true;
         else if (l === "__APKSCRIPT=1") curMod.isApkScript = true;
         else if (l === "__MOUNTED_UNIMOUNT=1") {
           curMod.mountedByUnimount = true;
@@ -1428,7 +1538,7 @@ done
 
     updateReconcileBanner();
 
-    ["btn-run-metamount", "btn-reconcile-now", "btn-soft-reboot", "btn-banner-soft-reboot", "btn-check-preflight", "btn-emergency-unmount", "btn-clear-log"].forEach((id) => {
+    ["btn-run-metamount", "btn-reconcile-now", "btn-soft-reboot", "btn-banner-soft-reboot", "btn-check-preflight", "btn-emergency-unmount", "btn-export-diag", "btn-clear-log"].forEach((id) => {
       const el = $(id);
       if (el) el.disabled = !state.bridgeOnline;
     });
@@ -1548,17 +1658,21 @@ done
     }
 
     const filtered = state.modules.filter((m) => {
+      const cls = m.classification || classifyModule(m);
       if (state.filter === "overlay" && m.overlays.length === 0) return false;
+      if (state.filter === "zygisk" && cls.kind !== "zygisk" && cls.kind !== "zygisk_provider") return false;
+      if (state.filter === "service" && !["service", "sysprop", "sepolicy", "webui"].includes(cls.kind)) return false;
       if (state.filter === "mounted" && !m.mounted) return false;
       if (state.filter === "conflicts" && (m.conflictsLost.length + m.conflictsWon.length) === 0) return false;
       if (state.filter === "skipped" && !m.skipUnimount && !m.skipMount && !m.remove && !m.disabled) return false;
       if (state.filter === "standalone" && m.sourceType !== "standalone") return false;
       if (state.search) {
         const q = state.search.toLowerCase();
-        const clsLabel = m.classification ? m.classification.label : "";
+        const clsLabel = cls.label || "";
+        const capsText = Array.isArray(cls.capabilities) ? cls.capabilities.join(" ") : "";
         const hay = (
           m.name + " " + m.id + " " + m.description + " " + m.overlays.join(" ") + " " +
-          clsLabel + " " + (m.mountedExternally ? "external" : "") + " " + (m.orphanConfidence || "")
+          clsLabel + " " + capsText + " " + (m.mountedExternally ? "external" : "") + " " + (m.orphanConfidence || "")
         ).toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -1576,6 +1690,11 @@ done
       const badges = [];
 
       badges.push(`<span class="badge ${cls.badgeClass}">${escapeHtml(cls.label)}</span>`);
+      if (Array.isArray(cls.capabilities)) {
+        for (const cap of cls.capabilities) {
+          badges.push(`<span class="badge badge-cap">${escapeHtml(cap)}</span>`);
+        }
+      }
 
       if (m.sourceType === "module" && hasOverlay && !m.disabled && !m.remove && !m.skipUnimount && !m.skipMount) {
         if (!isManualMode) {
@@ -2464,6 +2583,43 @@ done
         loadLogs(btn.getAttribute("data-log-view"));
       });
     });
+
+    const exportDiagBtn = $("btn-export-diag");
+    if (exportDiagBtn) {
+      exportDiagBtn.addEventListener("click", async () => {
+        if (!state.bridgeOnline) {
+          showToast("Root bridge offline");
+          return;
+        }
+        showToast("Building diagnostics bundle...");
+        const diagCmd = [
+          `echo "=== UniMount ${APP_VERSION} (${APP_VERSION_CODE}) Diagnostics ==="`,
+          `echo "Date: $(date '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || echo unknown)"`,
+          `echo "Kernel: $(uname -r 2>/dev/null) ($(uname -m 2>/dev/null))"`,
+          `echo "Android: $(getprop ro.build.version.release 2>/dev/null) (SDK $(getprop ro.build.version.sdk 2>/dev/null)) | SELinux: $(getenforce 2>/dev/null)"`,
+          `echo "--- PREFLIGHT ---"`,
+          `${buildUniMountExec("--preflight")} || true`,
+          `echo "--- CONFIG ---"`,
+          `[ -r /data/adb/unimount/config.conf ] && cat /data/adb/unimount/config.conf || echo "(missing)"`,
+          `echo "--- ACTIVE LEDGER ---"`,
+          `[ -s /dev/unimount_active_mounts ] && cat /dev/unimount_active_mounts || echo "(empty)"`,
+          `echo "--- CONFLICTS ---"`,
+          `[ -s /dev/unimount_conflicts ] && cat /dev/unimount_conflicts || echo "(none)"`,
+          `echo "--- SOFT REBOOT HISTORY ---"`,
+          `[ -s /data/adb/unimount/soft_reboot.history ] && cat /data/adb/unimount/soft_reboot.history || echo "(none)"`,
+          `echo "--- MOUNT LOG (tail 80) ---"`,
+          `[ -r /data/adb/unimount/mount.log ] && tail -n 80 /data/adb/unimount/mount.log || echo "(empty)"`
+        ].join("\n");
+        const res = await ksuExec(diagCmd, 12000);
+        const bundle = (res.stdout || "").trim();
+        if (!bundle) {
+          showToast("Failed to collect diagnostics");
+          return;
+        }
+        const ok = await copyText(bundle);
+        showToast(ok ? "Diagnostics bundle copied to clipboard" : "Copy unavailable");
+      });
+    }
 
     const copyLogBtn = $("btn-copy-log");
     if (copyLogBtn) {

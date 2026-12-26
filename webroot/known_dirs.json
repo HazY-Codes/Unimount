@@ -314,5 +314,56 @@
     "expectedPackages": [
       "org.adaway"
     ]
+  },
+  "sui": {
+    "name": "Sui (RikkaApps)",
+    "role": "Sui Zygisk privilege broker state & database (/data/adb/sui)",
+    "expectedModIds": [
+      "zygisk_sui",
+      "riru_sui",
+      "sui"
+    ],
+    "expectedPackages": [
+      "rikka.sui"
+    ]
+  },
+  "vdbackup": {
+    "name": "VDBackup",
+    "role": "VDBackup snapshot & backup runtime data (/data/adb/vdbackup)",
+    "expectedModIds": [
+      "vdbackup"
+    ]
+  },
+  "zygisk_detach": {
+    "name": "Zygisk Detach",
+    "role": "Zygisk Detach Play Store detach config (/data/adb/zygisk_detach)",
+    "expectedModIds": [
+      "zygisk-detach",
+      "zygisk_detach"
+    ]
+  },
+  "playcurl": {
+    "name": "playcurl / playcurlNEXT",
+    "role": "Play Integrity fingerprint auto-fetcher state (/data/adb/playcurl)",
+    "expectedModIds": [
+      "playcurl",
+      "playcurlnext"
+    ]
+  },
+  "encore": {
+    "name": "Encore Tweaks",
+    "role": "Encore performance & game mode config (/data/adb/encore)",
+    "expectedModIds": [
+      "encore",
+      "encore_tweaks"
+    ]
+  },
+  "integritybox": {
+    "name": "IntegrityBox",
+    "role": "IntegrityBox attestation helper config (/data/adb/integritybox)",
+    "expectedModIds": [
+      "IntegrityBox",
+      "integritybox"
+    ]
   }
 }

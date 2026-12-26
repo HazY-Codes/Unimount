@@ -40,7 +40,7 @@ cleanup_orphan_dir() {
   rm -rf "/data/adb/$_data_dir"
 }
 
-ui_print "- Installing UniMount v2.7.0 (Knox 0x0 Safe)"
+ui_print "- Installing UniMount v2.7.1 (Knox 0x0 Safe)"
 
 # Abort if another active metamodule owns /data/adb/metamodule
 if [ -L /data/adb/metamodule ] || [ -e /data/adb/metamodule ]; then
@@ -77,6 +77,19 @@ done
 
 mkdir -p "$CONF_DIR" "$CONF_DIR/mirror/merged" "$CONF_DIR/mirror/ovstage"
 [ -f "$CONF_FILE" ] || : > "$CONF_FILE"
+
+# Migrate legacy DIR_MIRROR_INJECT=0 -> MOUNT_BACKEND=file_bind_only and prune deprecated keys
+if grep -Eq '^[[:space:]]*DIR_MIRROR_INJECT[[:space:]]*=[[:space:]]*0' "$CONF_FILE" 2>/dev/null; then
+  ensure_config_key MOUNT_BACKEND file_bind_only
+fi
+if grep -Eq '^[[:space:]]*(SKIP_ZYGISK_ONLY|DIR_MIRROR_INJECT)=' "$CONF_FILE" 2>/dev/null; then
+  _cfg_tmp="$CONF_DIR/.config.conf.$$.tmp"
+  if grep -Ev '^[[:space:]]*(SKIP_ZYGISK_ONLY|DIR_MIRROR_INJECT)=' "$CONF_FILE" > "$_cfg_tmp" 2>/dev/null; then
+    mv -f "$_cfg_tmp" "$CONF_FILE" 2>/dev/null || rm -f "$_cfg_tmp" 2>/dev/null
+  else
+    rm -f "$_cfg_tmp" 2>/dev/null
+  fi
+fi
 
 ensure_config_key MOUNT_BACKEND auto
 ensure_config_key MOUNT_MODE auto

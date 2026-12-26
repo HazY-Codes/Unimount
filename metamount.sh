@@ -36,7 +36,7 @@ if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc
   fi
 fi
 
-VERSION="v2.7.0"
+VERSION="v2.7.1"
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=. ;;
@@ -906,20 +906,31 @@ if [ -n "\$_new_ss_pid" ] && [ "\$_crash_count" -lt 2 ]; then
   sh "$MODDIR/metamount.sh" --sync-ns >/dev/null 2>&1 || true
   _ns_mounts=0
   if [ -r "/proc/\$_new_ss_pid/mountinfo" ]; then
-    _ns_mounts=\$(awk '
+    _ns_mounts=\$(awk -v ledger="$ACTIVE_MOUNTS" '
+      BEGIN {
+        if (ledger != "") {
+          while ((getline l < ledger) > 0) {
+            split(l, a, "|")
+            if (a[2] != "") tracked[a[2]] = 1
+          }
+          close(ledger)
+        }
+      }
       {
         root = \$4; mp = \$5; fst = ""; msrc = ""; opts = ""
         for (i = 6; i <= NF; i++) {
           if (\$i == "-") { fst = \$(i + 1); msrc = \$(i + 2); opts = \$(i + 3); break }
         }
         if (mp ~ /\\/unimount\\/mirror\\// || mp ~ /^\\/data\\/adb\\//) next
-        if (root ~ /\\/unimount\\/mirror\\/(merged|ovstage)/ || (fst == "overlay" && opts ~ /\\/unimount\\/mirror\\/ovstage/) || (fst == "tmpfs" && msrc == "unimount_tmpfs")) c++
+        if ((mp in tracked) || root ~ /\\/unimount\\/mirror\\/(merged|ovstage)/ || (fst == "overlay" && opts ~ /\\/unimount\\/mirror\\/ovstage/) || (fst == "tmpfs" && msrc == "unimount_tmpfs")) {
+          if (!seen[mp]++) c++
+        }
       }
       END { print c + 0 }
     ' "/proc/\$_new_ss_pid/mountinfo" 2>/dev/null || echo 0)
   fi
   _post_pf="ok"
-  sh "$MODDIR/metamount.sh" --preflight >/dev/null 2>&1 || _post_pf="warn"
+  _UNIMOUNT_PREFLIGHT_IGNORE_SR_PID="\$\$" sh "$MODDIR/metamount.sh" --preflight >/dev/null 2>&1 || _post_pf="warn"
   _sr_t1=\$(date +%s 2>/dev/null || echo 0)
   _sr_dur="\$_elapsed"
   if [ "\$_sr_t0" -gt 0 ] && [ "\$_sr_t1" -ge "\$_sr_t0" ]; then
@@ -1015,7 +1026,7 @@ preflight_soft_reboot() {
     case "$_pf_sr_pid" in
       ''|0|*[!0-9]*) ;;
       *)
-        if kill -0 "$_pf_sr_pid" 2>/dev/null; then
+        if [ "$_pf_sr_pid" != "${_UNIMOUNT_PREFLIGHT_IGNORE_SR_PID:-}" ] && kill -0 "$_pf_sr_pid" 2>/dev/null; then
           _pf_blocker="soft reboot watchdog already active (pid $_pf_sr_pid)"
         fi
         ;;

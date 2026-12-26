@@ -16,13 +16,15 @@ function test(name, fn) {
 }
 
 test("exports and version parity", () => {
-  assert.strictEqual(app.APP_VERSION, "v2.7.0");
-  assert.strictEqual(app.APP_VERSION_CODE, "270");
+  assert.strictEqual(app.APP_VERSION, "v2.7.1");
+  assert.strictEqual(app.APP_VERSION_CODE, "271");
   assert.strictEqual(typeof app.CORE_ADB_DIRS, "object");
   assert.ok(Object.prototype.hasOwnProperty.call(app.CORE_ADB_DIRS, "unimount"));
   assert.ok(Object.prototype.hasOwnProperty.call(app.CORE_ADB_DIRS, "modules"));
   assert.ok(typeof app.SCAN_SCRIPT === "string" && app.SCAN_SCRIPT.includes("===SYS==="));
   assert.ok(app.SCAN_SCRIPT.includes("--preflight"));
+  assert.ok(app.SCAN_SCRIPT.includes("__HAS_WEBUI=1"));
+  assert.ok(app.SCAN_SCRIPT.includes("__HAS_HOSTS=1"));
 });
 
 test("safety validators and shellQuote", () => {
@@ -70,13 +72,15 @@ test("resolveEffectiveBackend and formatMountBreakdown", () => {
   );
 });
 
-test("classifyModule: Zygisk priority over service/apk script", () => {
+test("classifyModule: Zygisk, Zygisk Provider, Overlay+Hosts, Daemon/Service, SysProp, SEPolicy, WebUI/Action", () => {
   const vectorMod = {
     id: "vector-srx",
     name: "Vector-SRX",
     overlays: [],
     hasScripts: true,
+    hasBootScripts: true,
     hasZygisk: true,
+    hasSepolicy: true,
     isApkScript: true,
     mountedExternally: true,
     isMetamodule: false,
@@ -85,6 +89,25 @@ test("classifyModule: Zygisk priority over service/apk script", () => {
   const cls = app.classifyModule(vectorMod);
   assert.strictEqual(cls.kind, "zygisk");
   assert.strictEqual(cls.label, "Zygisk");
+  assert.ok(cls.capabilities.includes("SEPolicy"));
+
+  const zProv = app.classifyModule({ id: "rezygisk", name: "ReZygisk", overlays: [], hasBootScripts: true });
+  assert.strictEqual(zProv.kind, "zygisk_provider");
+  assert.strictEqual(zProv.label, "Zygisk Provider");
+
+  const hostsMod = app.classifyModule({ id: "Re-Malwack", name: "Re-Malwack", overlays: ["/system"], hasHosts: true, hasWebUI: true, hasAction: true });
+  assert.strictEqual(hostsMod.kind, "overlay");
+  assert.ok(hostsMod.label.includes("/system"));
+  assert.deepStrictEqual(hostsMod.capabilities, ["Hosts", "WebUI", "Action"]);
+
+  const daemonMod = app.classifyModule({ id: "shellscaled", name: "Shellscaled", overlays: [], hasBootScripts: true, hasWebUI: true, hasBin: true });
+  assert.strictEqual(daemonMod.kind, "service");
+  assert.strictEqual(daemonMod.label, "Daemon / Service");
+  assert.deepStrictEqual(daemonMod.capabilities, ["WebUI", "CLI"]);
+
+  assert.strictEqual(app.classifyModule({ id: "propmod", name: "PropMod", overlays: [], hasSysProp: true }).kind, "sysprop");
+  assert.strictEqual(app.classifyModule({ id: "semod", name: "SEMod", overlays: [], hasSepolicy: true }).kind, "sepolicy");
+  assert.strictEqual(app.classifyModule({ id: "uimod", name: "UIMod", overlays: [], hasWebUI: true, hasAction: true }).kind, "webui");
 });
 
 test("classifyModule: Pending Install stub and Metamodule", () => {
@@ -103,14 +126,26 @@ test("classifyModule: Pending Install stub and Metamodule", () => {
   assert.strictEqual(app.classifyModule(meta).kind, "metamodule");
 });
 
-test("resolveAdbDirMeta: app-owned, script-referenced, mounted, and orphan", () => {
-  const mods = [{ id: "zygisk_lsposed", name: "LSPosed", path: "/data/adb/modules/zygisk_lsposed" }];
+test("resolveAdbDirMeta: app-owned, script-referenced, mounted, sui & vdbackup catalog, and orphan", () => {
+  const mods = [
+    { id: "zygisk_lsposed", name: "LSPosed", path: "/data/adb/modules/zygisk_lsposed" },
+    { id: "vdbackup", name: "VDBackup", path: "/data/adb/modules/vdbackup" }
+  ];
   const appOwned = app.resolveAdbDirMeta("mmrl", mods, knownDirs, {
     installedPackages: new Set(["com.dergoogler.mmrl"])
   });
   assert.strictEqual(appOwned.status, "active");
   assert.strictEqual(appOwned.isOrphan, false);
   assert.strictEqual(appOwned.matchedPackage, "com.dergoogler.mmrl");
+
+  const vdMeta = app.resolveAdbDirMeta("vdbackup", mods, knownDirs, {});
+  assert.strictEqual(vdMeta.status, "active");
+  assert.strictEqual(vdMeta.matchedModuleId, "vdbackup");
+
+  const suiOrphan = app.resolveAdbDirMeta("sui", mods, knownDirs, {});
+  assert.strictEqual(suiOrphan.status, "orphan");
+  assert.strictEqual(suiOrphan.orphanConfidence, "confirmed");
+  assert.ok(suiOrphan.name.includes("Sui"));
 
   const scriptRef = app.resolveAdbDirMeta("custom_data", mods, knownDirs, {
     scriptRefs: new Map([["custom_data", ["zygisk_lsposed"]]])

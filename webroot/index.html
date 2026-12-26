@@ -78,7 +78,7 @@
               <span class="hero-pill hero-pill-danger" id="hero-pill-alert" style="display:none;">Bypassed</span>
             </div>
             <div class="hero-sub-row">
-              <span class="mono" id="hero-version">Version: v2.7.0 (270)</span>
+              <span class="mono" id="hero-version">Version: v2.7.1 (271)</span>
               <span class="hero-pill hero-pill-subtle" id="hero-pill-mode">Auto</span>
               <span class="hero-pill hero-pill-subtle" id="hero-pill-backend">overlayfs</span>
             </div>
@@ -466,6 +466,8 @@
           <div class="filter-chips" id="filter-chips">
             <button type="button" class="chip active" data-filter="all">All</button>
             <button type="button" class="chip" data-filter="overlay">Overlay</button>
+            <button type="button" class="chip" data-filter="zygisk">Zygisk</button>
+            <button type="button" class="chip" data-filter="service">Service</button>
             <button type="button" class="chip" data-filter="mounted">Mounted</button>
             <button type="button" class="chip" data-filter="conflicts">Conflicts</button>
             <button type="button" class="chip" data-filter="skipped">Skipped</button>
@@ -487,6 +489,7 @@
         <div class="section-heading-row">
           <h2 class="section-heading">DIAGNOSTICS</h2>
           <div class="diag-actions">
+            <button type="button" class="btn btn-tonal btn-sm" id="btn-export-diag" title="Copy full diagnostics bundle (system, config, preflight, ledger, history, logs)">Export</button>
             <button type="button" class="btn btn-outline btn-sm" id="btn-copy-log">Copy</button>
             <button type="button" class="btn btn-danger-outline btn-sm" id="btn-clear-log">Clear</button>
           </div>

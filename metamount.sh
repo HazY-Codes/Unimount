@@ -36,7 +36,7 @@ if [ "${_UNIMOUNT_NSENTERED:-0}" != "1" ] && [ -r /proc/1/ns/mnt ] && [ -r /proc
   fi
 fi
 
-VERSION="v2.7.1"
+VERSION="v2.7.2"
 case "$0" in
   */*) MODDIR=${0%/*} ;;
   *) MODDIR=. ;;
@@ -889,21 +889,27 @@ while [ "\$_elapsed" -lt "\$_max_wait" ]; do
 done
 
 if [ -n "\$_new_ss_pid" ] && [ "\$_crash_count" -lt 2 ]; then
-  _bc_wait=0
-  while [ "\$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "\$_bc_wait" -lt 10 ]; do
-    resetprop sys.boot_completed 1 2>/dev/null || setprop sys.boot_completed 1 2>/dev/null || true
-    [ "\$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
-    sleep 1
-    _bc_wait=\$((_bc_wait + 1))
-  done
+  # Wait passively for bootanim to finish and system_server to naturally assert sys.boot_completed=1
   _ba_wait=0
   _ba_state=\$(getprop init.svc.bootanim 2>/dev/null || echo "")
-  while [ "\$_ba_state" = "running" ] && [ "\$_ba_wait" -lt 6 ]; do
+  while [ "\$_ba_state" = "running" ] && [ "\$_ba_wait" -lt 12 ]; do
     sleep 1
     _ba_wait=\$((_ba_wait + 1))
     _ba_state=\$(getprop init.svc.bootanim 2>/dev/null || echo "")
   done
-  sh "$MODDIR/metamount.sh" --sync-ns >/dev/null 2>&1 || true
+  _bc_wait=0
+  while [ "\$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "\$_bc_wait" -lt 15 ]; do
+    sleep 1
+    _bc_wait=\$((_bc_wait + 1))
+  done
+  if [ "\$(getprop sys.boot_completed 2>/dev/null)" != "1" ]; then
+    setprop sys.boot_completed 1 2>/dev/null || true
+  fi
+  _init_mnt_ns=\$(readlink /proc/1/ns/mnt 2>/dev/null || echo "")
+  _ss_mnt_ns=\$(readlink "/proc/\$_new_ss_pid/ns/mnt" 2>/dev/null || echo "")
+  if [ -n "\$_init_mnt_ns" ] && [ -n "\$_ss_mnt_ns" ] && [ "\$_init_mnt_ns" != "\$_ss_mnt_ns" ]; then
+    sh "$MODDIR/metamount.sh" --sync-ns >/dev/null 2>&1 || true
+  fi
   _ns_mounts=0
   if [ -r "/proc/\$_new_ss_pid/mountinfo" ]; then
     _ns_mounts=\$(awk -v ledger="$ACTIVE_MOUNTS" '

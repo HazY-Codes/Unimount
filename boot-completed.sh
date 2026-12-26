@@ -57,13 +57,3 @@ rm -f "$CONF_DIR/.bypass_boot_id" "$CONF_DIR/.lateload_guard_pending"
 if [ -f "$LOG_FILE" ]; then
   echo "[BOOT_OK] $(date '+%Y-%m-%d %H:%M:%S') Boot completed cleanly; bootloop guard reset (boot_id: $BOOT_ID)" >> "$LOG_FILE"
 fi
-
-# Late-load UniRoot/KSU fallback: if service.sh did not run on this boot_id and Safe Mode is off, reconcile mounts now
-_safemode=0
-if [ "$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] || [ "$(getprop ro.sys.safemode 2>/dev/null)" = "1" ] || [ -f /data/adb/ksu/.safemode ]; then
-  _safemode=1
-fi
-LAST_MOUNT_BOOT_ID=$(cat "$CONF_DIR/.last_mount_boot_id" 2>/dev/null || echo "")
-if [ "$_safemode" = "0" ] && { [ "$BOOT_ID" != "$LAST_MOUNT_BOOT_ID" ] || [ ! -e /dev/unimount_active_mounts ]; }; then
-  sh "$MODDIR/metamount.sh"
-fi

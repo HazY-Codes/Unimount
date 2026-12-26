@@ -2,8 +2,8 @@
 (function () {
   "use strict";
 
-  const APP_VERSION = "v2.7.1";
-  const APP_VERSION_CODE = "271";
+  const APP_VERSION = "v2.7.2";
+  const APP_VERSION_CODE = "272";
   const THEME_STORAGE_KEY = "unimount.theme";
   const DYNAMIC_STORAGE_KEY = "unimount.dynamicColor";
   const THEME_MODES = ["system", "light", "dark"];

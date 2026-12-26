@@ -40,7 +40,7 @@ cleanup_orphan_dir() {
   rm -rf "/data/adb/$_data_dir"
 }
 
-ui_print "- Installing UniMount v2.7.1 (Knox 0x0 Safe)"
+ui_print "- Installing UniMount v2.7.2 (Knox 0x0 Safe)"
 
 # Abort if another active metamodule owns /data/adb/metamodule
 if [ -L /data/adb/metamodule ] || [ -e /data/adb/metamodule ]; then

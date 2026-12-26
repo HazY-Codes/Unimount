@@ -35,6 +35,15 @@ if [ "$BOOT_ID" = "$BYPASS_BOOT_ID" ]; then
   exit 0
 fi
 
+# Never race an active soft-reboot watchdog
+if [ -d "$CONF_DIR/.soft_reboot.lock" ]; then
+  _sr_pid=$(cat "$CONF_DIR/.soft_reboot.lock/pid" 2>/dev/null)
+  case "$_sr_pid" in
+    ''|0|*[!0-9]*) ;;
+    *) kill -0 "$_sr_pid" 2>/dev/null && exit 0 ;;
+  esac
+fi
+
 if [ "$BOOT_ID" != "$LAST_BOOT_ID" ] || [ ! -e /dev/unimount_active_mounts ]; then
   sh "$MODDIR/metamount.sh"
 fi

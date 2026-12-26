@@ -7,7 +7,7 @@ case "$0" in
 esac
 MODDIR=$(CDPATH= cd -- "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/unimount"
 VERSION=$(grep -m1 '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2- | tr -d '\r')
-[ -n "$VERSION" ] || VERSION="v2.7.1"
+[ -n "$VERSION" ] || VERSION="v2.7.2"
 
 if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
   echo "UniMount $VERSION: Module is disabled or scheduled for removal."

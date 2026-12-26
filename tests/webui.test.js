@@ -16,8 +16,8 @@ function test(name, fn) {
 }
 
 test("exports and version parity", () => {
-  assert.strictEqual(app.APP_VERSION, "v2.7.1");
-  assert.strictEqual(app.APP_VERSION_CODE, "271");
+  assert.strictEqual(app.APP_VERSION, "v2.7.2");
+  assert.strictEqual(app.APP_VERSION_CODE, "272");
   assert.strictEqual(typeof app.CORE_ADB_DIRS, "object");
   assert.ok(Object.prototype.hasOwnProperty.call(app.CORE_ADB_DIRS, "unimount"));
   assert.ok(Object.prototype.hasOwnProperty.call(app.CORE_ADB_DIRS, "modules"));

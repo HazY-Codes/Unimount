@@ -2,8 +2,8 @@
 
 Full release history, commit mapping, and artifact checksums for [HazY-Codes/Unimount](https://github.com/HazY-Codes/Unimount).
 
-> **Most recent release — [v2.7.1](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.1)**
-> Rich module & capability recognition (`Zygisk Provider`, `Daemon / Service`, `System Prop`, `SEPolicy`, `WebUI / Action` + capability pills & filter chips), expanded `/data/adb` catalog (`sui`, `vdbackup`, etc.), late-load `boot-completed.sh` auto-mount fallback, watchdog self-lock & `FILE_BIND` `ns_mounts` fixes, deprecated config pruning, and one-tap Diagnostics Export.
+> **Most recent release — [v2.7.2](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.2)**
+> Hotfix for lockscreen crash after soft reboot on One UI / Galaxy S26 Ultra: removed `metamount.sh` re-entry from `boot-completed.sh`, prevented premature `resetprop sys.boot_completed 1` and redundant `--sync-ns` during Keyguard startup, and guarded `service.sh` against active soft-reboot locks.
 
 ---
 
@@ -11,7 +11,8 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Release | `versionCode` | Date | Commit | Package | Highlight |
 | :--- | :---: | :---: | :---: | :--- | :--- |
-| [v2.7.1](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.1) *(latest)* | `271` | 2026-12-26 | `main` | [UniMount-v2.7.1-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.7.1/UniMount-v2.7.1-KSU-WebUI.zip) | Module & capability recognition overhaul, expanded `known_dirs.json` (`sui`, `vdbackup`), late-load `boot-completed.sh` auto-mount fallback, watchdog self-lock & `FILE_BIND` telemetry fixes, Diagnostics Export |
+| [v2.7.2](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.2) *(latest)* | `272` | 2026-12-26 | `main` | [UniMount-v2.7.2-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.7.2/UniMount-v2.7.2-KSU-WebUI.zip) | Hotfix: fixes lockscreen crash after soft reboot (removes `boot-completed.sh` mount trigger, waits passively for `bootanim`/`sys.boot_completed`, skips redundant `--sync-ns` when `system_server` already shares PID 1 mount ns, guards `service.sh` on `.soft_reboot.lock`) |
+| [v2.7.1](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.1) | `271` | 2026-12-26 | [`3786682`](https://github.com/HazY-Codes/Unimount/commit/37866824d862f262fb50a8832954bf05986df310) | [UniMount-v2.7.1-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.7.1/UniMount-v2.7.1-KSU-WebUI.zip) | Module & capability recognition overhaul, expanded `known_dirs.json` (`sui`, `vdbackup`), watchdog self-lock & `FILE_BIND` telemetry fixes, Diagnostics Export |
 | [v2.7.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.0) | `270` | 2026-12-20 | [`c8d1870`](https://github.com/HazY-Codes/Unimount/commit/c8d1870a5968a5159c62f854d113bb0be0e192f4) | [UniMount-v2.7.0-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.7.0/UniMount-v2.7.0-KSU-WebUI.zip) | Soft-reboot history & watchdog hardening, single-source `--preflight`, `ovstage` RAM guard, Pass-1 dedup, module inspector, safe update merge, `updateJson` OTA + automated Immutable Release CI & Node.js unit tests |
 | [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) | `266` | 2026-12-17 | [`9fb5012`](https://github.com/HazY-Codes/Unimount/commit/9fb50120c2c9d58f80e3053df5028408eb2d5c40) | [UniMount-v2.6.6-KSU-WebUI.zip](https://github.com/HazY-Codes/Unimount/releases/download/v2.6.6/UniMount-v2.6.6-KSU-WebUI.zip) | Published release package with attached KSU WebUI ZIP (includes all `v2.6.0`–`v2.6.5` soft-reboot, mount-detection, and Hygiene improvements) |
 | `v2.6.5` | `265` | 2026-12-15 | [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | Tag only | Live-device fixes: Zygisk module classification priority (`Vector-SRX`), app-package ownership detection (`axeron`, `mmrl`, `ksuwebui`, `adaway` via `/data/system/packages.list`), and KSU `Pending Install` stub badge |
@@ -31,6 +32,7 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 
 | Commit | Linked Release | Date | Diff | Summary |
 | :--- | :--- | :---: | :---: | :--- |
+| [`3786682`](https://github.com/HazY-Codes/Unimount/commit/37866824d862f262fb50a8832954bf05986df310) | [v2.7.1](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.1) | 2026-12-26 | [`c8d1870...3786682`](https://github.com/HazY-Codes/Unimount/compare/c8d1870a5968a5159c62f854d113bb0be0e192f4...37866824d862f262fb50a8832954bf05986df310) | `[v2.7.1] feat(webui,engine): overhaul module & capability recognition, fix watchdog self-lock & late-load boot fallback, add diagnostics export` |
 | [`c8d1870`](https://github.com/HazY-Codes/Unimount/commit/c8d1870a5968a5159c62f854d113bb0be0e192f4) | [v2.7.0](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.0) | 2026-12-20 | [`9fb5012...c8d1870`](https://github.com/HazY-Codes/Unimount/compare/9fb50120c2c9d58f80e3053df5028408eb2d5c40...c8d1870a5968a5159c62f854d113bb0be0e192f4) | `[v2.7.0] feat(soft-reboot,engine,webui,ci): harden watchdog & history, add ovstage RAM guard, module inspector, updateJson & release workflow` |
 | [`9fb5012`](https://github.com/HazY-Codes/Unimount/commit/9fb50120c2c9d58f80e3053df5028408eb2d5c40) | [v2.6.6](https://github.com/HazY-Codes/Unimount/releases/tag/v2.6.6) | 2026-12-17 | [`198df57...9fb5012`](https://github.com/HazY-Codes/Unimount/compare/198df57b4d05643da09373c0ef989f2cd6588fd2...9fb50120c2c9d58f80e3053df5028408eb2d5c40) | `[v2.6.6] release: bump to v2.6.6 (266) for full release package` |
 | [`198df57`](https://github.com/HazY-Codes/Unimount/commit/198df57b4d05643da09373c0ef989f2cd6588fd2) | `v2.6.5` | 2026-12-15 | [`c674d94...198df57`](https://github.com/HazY-Codes/Unimount/compare/c674d9422c7efe1e6f5d555d611328b1feb5456a...198df57b4d05643da09373c0ef989f2cd6588fd2) | `[v2.6.5] fix(webui,hygiene): fix Zygisk classification, add app-package dir ownership & pending stub badge` |
@@ -45,6 +47,14 @@ Full release history, commit mapping, and artifact checksums for [HazY-Codes/Uni
 ---
 
 ## Detailed Release Notes
+
+### [v2.7.2](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.2) — 2026-12-26
+
+- **Lockscreen Crash Hotfix After Soft Reboot (`boot-completed.sh`, `metamount.sh`, `service.sh`):**
+  - Removed the `v2.7.1` `metamount.sh` invocation from `boot-completed.sh` — `ksud` runs `boot-completed.sh` right as the lockscreen appears after `ctl.restart zygote`, and remounting overlays during Keyguard/SystemUI startup could crash the lockscreen.
+  - Updated the soft-reboot watchdog in `metamount.sh` to wait passively for `init.svc.bootanim` to stop and `system_server` to naturally assert `sys.boot_completed=1` (instead of immediately calling `resetprop sys.boot_completed 1` mid-Keyguard startup).
+  - Skipped redundant `--sync-ns` calls in the watchdog when the restarted `system_server` already shares PID 1's mount namespace.
+  - Guarded `service.sh` against running while `.soft_reboot.lock` is held by an active soft-reboot watchdog.
 
 ### [v2.7.1](https://github.com/HazY-Codes/Unimount/releases/tag/v2.7.1) — 2026-12-26
 
